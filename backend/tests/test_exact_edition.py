@@ -89,7 +89,8 @@ def test_the_exact_look_is_built_once_with_every_page_as_printed(admin_client, v
     body = _inspect(client, t, _pdf())
     # the time each look takes is known before anything is built
     assert set(body["estimates"]) == {"web", "exact"} and body["estimates"]["exact"]["seconds"] > 0
-    assert [o["key"] for o in body["build_options"]["editions"]["options"]] == ["web", "exact"]
+    assert [o["key"] for o in body["build_options"]["editions"]["options"]] == ["exact", "web"]
+    assert body["build_options"]["editions"]["default"] == "exact"
     rid, vid = _create(client, t, body, edition="exact")
     drain()
     v = client.get(_base(t, rid, vid)).json()

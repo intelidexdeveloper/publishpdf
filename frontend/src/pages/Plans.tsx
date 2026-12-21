@@ -9,8 +9,8 @@ import { pagesFor } from "../allowance";
 import { ChangePlanCard, inr, type PlanState, type TrialState, utcDay } from "./Credits";
 import { useTenantId } from "../workspace";
 
-/** Plans: the free trial and what is left of it, the plans to move to (paid through Razorpay),
- *  and credit top-ups. */
+/** Plans: the plans to move to (paid through Razorpay), with the free trial in a box beside the
+ *  heading and in detail under the plans, and credit top-ups. */
 export default function Plans() {
   const tenantId = useTenantId()!;
   const me = useMe().data;
@@ -22,11 +22,12 @@ export default function Plans() {
   const data = plan.data;
 
   return (
-    <BillingPage title="Plans" intro="Choose the plan that fits how many reports you publish">
+    <BillingPage title="Plans" intro="Choose the plan that fits how many PDFs you publish"
+      aside={data?.trial && <TrialBox trial={data.trial} />}>
       {plan.isError ? <p className="error">{plan.error.message}</p> : !data ? <SkeletonRows rows={3} label="Loading plans" /> : (
         <>
-          {data.trial && <TrialSection plan={data} trial={data.trial} />}
           <ChangePlanCard tenantId={tenantId} data={data} isAdmin={isAdmin} />
+          {data.trial && !data.trial.ended && <TrialSection plan={data} trial={data.trial} />}
           <Section title="Top-ups">
             {!isAdmin ? <p className="muted small bp-pad">Ask an admin of this workspace to add more pages.</p>
               : !credits.data ? <SkeletonRows rows={1} label="Loading top-ups" /> : credits.data.packs.length === 0 ? (
@@ -48,17 +49,29 @@ export default function Plans() {
   );
 }
 
-function TrialSection({ plan, trial }: { plan: PlanState; trial: TrialState }) {
-  if (trial.ended) {
-    return (
-      <div className="callout warn small trial-ended" role="status">
-        <strong>Your free trial ended on {utcDay(trial.ends_at)}.</strong> Choose a plan below to upload and convert more PDFs.
-        Pages you already published stay online.
-      </div>
-    );
-  }
+/** The trial in a box beside the page's heading: what is left of it, or that it has ended. */
+function TrialBox({ trial }: { trial: TrialState }) {
   return (
-    <div className="bp-stats four" aria-label="Your free trial">
+    <div className={`trial-box${trial.ended ? " ended" : ""}`} role="status">
+      {trial.ended ? (
+        <>
+          <strong>Your free trial ended on {utcDay(trial.ends_at)}.</strong>
+          <span>Choose a plan below to upload and convert more PDFs. Pages you already published stay online.</span>
+        </>
+      ) : (
+        <>
+          <strong>Free trial: {trial.days_left} {trial.days_left === 1 ? "day" : "days"} left</strong>
+          <span>{trial.pdfs_today} of {trial.daily_pdfs} PDFs today</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** What is left of the trial, in detail, under the plans. */
+function TrialSection({ plan, trial }: { plan: PlanState; trial: TrialState }) {
+  return (
+    <div className="bp-stats four trial-stats" aria-label="Your free trial">
       <Stat icon={<IconCalendar size={17} />} label="Free trial" value={`${trial.days_left} ${trial.days_left === 1 ? "day" : "days"} left`}
         sub={`The trial ends on ${utcDay(trial.ends_at)}.`} />
       <Stat icon={<IconUpload size={17} />} label="PDFs today" value={`${trial.pdfs_today} of ${trial.daily_pdfs}`} unit="used"

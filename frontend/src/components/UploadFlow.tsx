@@ -132,7 +132,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
     ?? bo?.options.find((o) => o.available)?.mode ?? "full";
   const [mode, setMode] = useState<BuildMode>(firstAvailable(bo?.default));
   const [landing, setLanding] = useState(false);
-  const [edition, setEdition] = useState<Edition>(bo?.editions?.default ?? "web");
+  const [edition, setEdition] = useState<Edition>(bo?.editions?.default ?? "exact");
   const [design, setDesign] = useState<DesignChoice>("pdf");
   const [siteUrl, setSiteUrl] = useState("");
   const [siteTheme, setSiteTheme] = useState<Record<string, unknown> | null>(null);
@@ -254,8 +254,8 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
     ["Ready to start", "Everything is set. Here's how long it will take."],
   ];
   const editionOpts: { key: Edition; title: string; description: string }[] = bo?.editions?.options ?? [
-    { key: "web", title: "Web page", description: "Rebuilt as a readable web page." },
     { key: "exact", title: "Exact PDF look", description: "Every page looks exactly as printed." },
+    { key: "web", title: "Web page", description: "Rebuilt as a readable web page." },
   ];
   const designName: Record<DesignChoice, string> = { pdf: "Colours from your PDF", website: "Match your website", saved: "Your saved Brand & design" };
   const siteSwatch: Swatch = siteTheme

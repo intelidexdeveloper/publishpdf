@@ -239,7 +239,7 @@ ol.steps li.current { background: var(--ix-azure); color: #fff; border-color: tr
 /* ---- plans (styles.css) and the trial banner (billing.css): value moments are pink ---- */
 .plan.popular { border-color: var(--ix-pink); box-shadow: 0 24px 48px -32px rgba(225, 26, 110, .45); }
 .plan-badge { background: var(--ix-pink); }
-.trial-banner { background: rgba(255, 255, 255, .7); border-color: #CFE1F8; }
+.trial-banner, .trial-box { background: rgba(255, 255, 255, .7); border-color: #CFE1F8; }
 
 /* ---- sign-in: the same dark stage as the website ---- */
 .auth-art {
@@ -397,8 +397,8 @@ ol.steps li.current { background: var(--ix-azure); color: #fff; border-color: tr
 :root[data-theme="dark"] ol.steps li.current { color: #0B0E10; }
 :root[data-theme="dark"] .plan-badge { background: #E11A6E; }
 :root[data-theme="dark"] .source-card.active .source-radio { background: radial-gradient(circle, var(--ix-pink) 45%, var(--surface) 50%); }
-:root[data-theme="dark"] .trial-banner { background: rgba(20, 25, 29, .72); border-color: rgba(77, 163, 255, .24); }
-:root[data-theme="dark"] .trial-banner.ended { background: var(--warn-bg); border-color: rgba(255, 154, 31, .3); }
+:root[data-theme="dark"] .trial-banner, :root[data-theme="dark"] .trial-box { background: rgba(20, 25, 29, .72); border-color: rgba(77, 163, 255, .24); }
+:root[data-theme="dark"] .trial-banner.ended, :root[data-theme="dark"] .trial-box.ended { background: var(--warn-bg); border-color: rgba(255, 154, 31, .3); }
 :root[data-theme="dark"] .approve-disagree { background: var(--warn-bg); }
 :root[data-theme="dark"] .demo-email { border-color: rgba(77, 163, 255, .28); }
 :root[data-theme="dark"] pre.json, :root[data-theme="dark"] pre.email { box-shadow: inset 0 0 0 1px var(--border); }

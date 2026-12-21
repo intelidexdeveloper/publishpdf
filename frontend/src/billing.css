@@ -6,6 +6,8 @@
 .bp-head { margin: 4px 0 18px; }
 .bp-head h1 { font-size: 1.6rem; margin: 0 0 4px; }
 .bp-head p { margin: 0; font-size: 14.5px; }
+.bp-head.with-aside { display: flex; align-items: center; justify-content: space-between; gap: 16px 24px; flex-wrap: wrap; }
+.bp-head-text { min-width: 0; }
 
 .bp-tabs { display: flex; gap: 22px; border-bottom: 1px solid var(--border); margin: 0 0 20px; }
 .bp-tabs button { background: none; border: 0; padding: 10px 0 11px; margin-bottom: -1px; color: var(--muted); font-weight: 600;
@@ -318,7 +320,14 @@ button.danger-solid:hover:not(:disabled) { filter: brightness(1.08); }
 .bp-col .bp-form { grid-template-columns: 1fr; }
 .bp-stats.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .bp-stats.four .bp-stat-value { font-size: 1.4rem; }
-.trial-ended { margin: 0 0 18px; }
+.billing-page > .bp-stats.trial-stats { margin: 18px 0 0; }
+/* the Plans page's heading: the trial in a box on its right */
+.trial-box { display: flex; flex-direction: column; gap: 2px; max-width: 460px; padding: 10px 16px; border-radius: 12px;
+  background: var(--lv-50, #f6f4ff); border: 1px solid var(--lv-200, #e3ddff); color: var(--text-2); font-size: 13.5px; line-height: 1.45; }
+.trial-box strong { color: var(--text); }
+.trial-box.ended { background: #FDF9F2; border-color: #f1dfbd; }
+:root[data-theme="dark"] .trial-box { background: var(--surface-2); border-color: var(--border-strong); }
+:root[data-theme="dark"] .trial-box.ended { background: var(--warn-bg); border-color: rgba(255, 154, 31, .3); }
 @media (max-width: 1100px) { .bp-stats.four { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 560px) { .bp-stats.four { grid-template-columns: 1fr; } }
 

@@ -18,12 +18,15 @@ export interface Pack { credits: number; price_inr: number; per_credit_inr: numb
 export interface AutoReload { enabled: boolean; below: number | null; pack: number | null; charging: boolean; note: string }
 export interface CreditsState { balance: number; packs: Pack[]; payments_ready: boolean; auto_reload: AutoReload }
 
-export function BillingPage({ title, intro, children }: { title: string; intro: string; children: ReactNode }) {
+export function BillingPage({ title, intro, aside, children }: { title: string; intro: string; aside?: ReactNode; children: ReactNode }) {
   return (
     <div className="billing-page">
-      <header className="bp-head">
-        <h1>{title}</h1>
-        <p className="muted">{intro}</p>
+      <header className={`bp-head${aside ? " with-aside" : ""}`}>
+        <div className="bp-head-text">
+          <h1>{title}</h1>
+          <p className="muted">{intro}</p>
+        </div>
+        {aside}
       </header>
       {children}
     </div>
