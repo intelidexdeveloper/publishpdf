@@ -26,6 +26,12 @@ export default function Analytics() {
   const settings = useQuery({ queryKey: ["settings", tenantId], queryFn: () => api<{ ga4_measurement_id: string | null; consent_banner_enabled: boolean }>(`/api/tenants/${tenantId}/settings`) });
   const [days, setDays] = useState(30);
   const stats = useQuery({ queryKey: ["stats", tenantId, days], queryFn: () => api<Stats>(`/api/tenants/${tenantId}/analytics/stats?days=${days}`) });
+  // (the same query as the home page's: the report site's address, for the setup steps)
+  const domain = useQuery({
+    queryKey: ["domain", tenantId],
+    queryFn: () => api<{ domain: { hostname: string; status: string } | null; site_origin: string; custom_domain_live: boolean }>(`/api/tenants/${tenantId}/domain`),
+  });
+  const siteHost = (() => { try { return domain.data ? new URL(domain.data.site_origin).host : null; } catch { return null; } })();
   const [gid, setGid] = useState("");
   const [banner, setBanner] = useState(true);
   const [ack, setAck] = useState("");
@@ -50,18 +56,22 @@ export default function Analytics() {
     <>
       <h1>Analytics</h1>
       <p className="muted analytics-intro">
-        Track who reads <strong className="ink">your published report site</strong>: the pages your investors and readers visit
-        . This is your own tracking, for your site only. It has nothing to do with PublishPDF's
+        Track who reads <strong className="ink">your published report site</strong>: the pages your investors and readers visit.
+        This is your own tracking, for your site only. It has nothing to do with PublishPDF's
         website or this dashboard.
       </p>
       <form className="card stack" onSubmit={submit}>
         <h2>Connect your Google Analytics</h2>
+        <p className="small" style={{ margin: 0 }}>We recommend a <strong>separate Google Analytics property just for your reports</strong>, so
+          their visits don't mix with your main website's.</p>
         <ol className="analytics-steps small">
-          <li>In <strong>your</strong> Google Analytics account, open Admin → Data streams and add a Web stream for your report site's address.</li>
-          <li>Copy that stream's <strong>Measurement ID</strong> (it starts with <code>G-</code>) and paste it below.</li>
-          <li>Save. Every page of your published reports sends visits to your GA property from the next visit on, so the numbers show up in
-            your own Google Analytics reports.</li>
+          <li>In <strong>your</strong> Google Analytics account, go to <strong>Admin → Create → Property</strong> and name it, for example, "Investor reports".</li>
+          <li>Add a <strong>Web</strong> stream with your report site's address: <code>{siteHost ?? "ir.yourcompany.com"}</code>.</li>
+          <li>Copy its <strong>Measurement ID</strong> (it starts with <code>G-</code>), paste it below and save. Visits show up in that
+            property from the next visit on.</li>
         </ol>
+        <p className="muted small"><strong className="ink">Already using your main website's ID?</strong> That works too, but your reports'
+          visits are mixed in with the rest of your site. To see only your reports in Google Analytics, filter by <strong>Hostname</strong> = <code>{siteHost ?? "your report site's address"}</code>.</p>
         <p className="muted small">Your ID is added only to your published report pages, never to this dashboard, PublishPDF's website or
           anyone else's site. Without an ID, the visit counts below still work.</p>
         <label className="field"><span className="label">Your GA4 Measurement ID</span><input value={gid} disabled={!isAdmin} onChange={(e) => setGid(e.target.value.toUpperCase().trim())} placeholder="G-XXXXXXXXXX"
