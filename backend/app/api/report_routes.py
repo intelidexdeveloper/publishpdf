@@ -270,6 +270,8 @@ async def inspect(file: UploadFile | None = File(None), incoming: str | None = F
             from app import estimates
             pages = min(src.page_count or 1, trial_state["pages"]) if trial_state else (src.page_count or 1)
             out["estimates"] = {e: estimates.estimate(s, pages, edition=e) for e in ("web", "exact")}
+            # and about how much of the workspace's allowance it will use (what similar PDFs used)
+            out["credit_estimate"] = estimates.credits(s, pages)
     except ReportError as e:
         raise _err(e) from e
     finally:
@@ -705,17 +707,24 @@ def get_version(report_id: uuid.UUID, version_id: uuid.UUID, ctx: Context = Depe
     # How long this version has actually been processing (server clock, so the browser's
     # clock never matters), for the progress screen's time-remaining estimate.
     out["elapsed_seconds"] = _processing_elapsed(jobs) if v.status == "processing" else None
+    # ...and how long the whole run should take (the same estimate the upload screen showed), so
+    # its "time left" counts down from that instead of guessing from the stage names alone.
+    out["estimate_seconds"] = None
+    if v.status == "processing":
+        from app import estimates
+        with db.session(ctx) as s:
+            n = s.scalar(select(SourceFile.page_count).where(SourceFile.id == v.source_file_id)) or 1
+            what = "read" if any(j.kind == "pipeline.extract" for j in _current_run(jobs)) else "rebuild"
+            out["estimate_seconds"] = estimates.estimate(s, n, edition=edition_of(s, v.id), what=what)["seconds"]
     return out
 
 
 _RUN_STAGES = ("pipeline.extract", "pipeline.render", "pipeline.validate")
 
 
-def _processing_elapsed(version_jobs: list[Job]) -> int | None:
-    """Seconds since the CURRENT run's first step began (None until one has started — while
-    it only sits queued, there is no processing time to estimate from). A run is the chain
-    of stages each queued as the previous one finished; a reviewer's decision or a new design
-    starts a new chain, so a re-check isn't timed from the original upload hours earlier."""
+def _current_run(version_jobs: list[Job]) -> list[Job]:
+    """The CURRENT run's stage jobs. A run is the chain of stages each queued as the previous one
+    finished; a reviewer's decision or a new design starts a new chain."""
     chain = [j for j in version_jobs if j.kind in _RUN_STAGES]
     chain.sort(key=lambda j: j.created_at)
     start = len(chain) - 1
@@ -725,7 +734,14 @@ def _processing_elapsed(version_jobs: list[Job]) -> int | None:
         if ended is None or abs((cur.created_at - ended).total_seconds()) > 15:
             break
         start -= 1
-    starts = [j.started_at for j in chain[max(0, start):] if j.started_at]
+    return chain[max(0, start):]
+
+
+def _processing_elapsed(version_jobs: list[Job]) -> int | None:
+    """Seconds since the CURRENT run's first step began (None until one has started — while
+    it only sits queued, there is no processing time to estimate from), so a re-check isn't
+    timed from the original upload hours earlier."""
+    starts = [j.started_at for j in _current_run(version_jobs) if j.started_at]
     if not starts:
         return None
     return max(0, int((datetime.now(timezone.utc) - min(starts)).total_seconds()))
@@ -1471,8 +1487,18 @@ def rollback_report(report_id: uuid.UUID, body: RollbackIn, ctx: Context = Depen
 def new_draft(report_id: uuid.UUID, version_id: uuid.UUID, ctx: Context = Depends(require("report.upload"))) -> dict:
     with db.session(ctx) as s:
         v = _get_version(s, report_id, version_id)
+        # Asked twice (a double click, two tabs): the copy already being edited, not a second one.
+        s.execute(select(Report.id).where(Report.id == report_id).with_for_update())
+        open_copy = s.scalars(select(ReportVersion).where(
+            ReportVersion.report_id == report_id, ReportVersion.created_from_version_id == v.id,
+            ReportVersion.published_at.is_(None), ReportVersion.status != "failed")
+            .order_by(ReportVersion.version_no.desc())).first()
+        if open_copy is not None:
+            return version_json(open_copy)
         try:
-            nv = new_draft_from(s, ctx, v)
+            # its figures were checked and published: the copy keeps those checks and decisions
+            # (only the page is built and re-checked), so editing starts at Review, not Step 1
+            nv = new_draft_from(s, ctx, v, design_only=True)
         except ReportError as e:
             raise _err(e) from e
         return version_json(nv)

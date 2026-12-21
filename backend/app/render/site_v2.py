@@ -2462,7 +2462,7 @@ V2_CSS = """
    to wrap at a space, its column names a little smaller and hyphenated (never broken mid-word), the cells
    of its repeated header rows no wider than their words; its row names keep 11em. Only what can't fit even so scrolls, inside its box. */
 .table-wrap.v2-table table:has(tr>:nth-child(12)){font-size:.74em}
-.table-wrap.v2-table table:has(tr>:nth-child(12)) :is(th,td){padding-left:4px;padding-right:4px}
+.table-wrap.v2-table table:has(tr>:nth-child(12)) :is(th,td){padding-left:8px;padding-right:8px}
 .table-wrap.v2-table table:has(tr>:nth-child(12)) :is(thead th,tbody tr.v2-rep-head>th){hyphens:auto;-webkit-hyphens:auto;font-size:.8em}
 .table-wrap.v2-table table:has(tr>:nth-child(12)) tbody tr.v2-rep-head>th:not(:first-child){min-width:0;overflow-wrap:normal}
 .table-wrap.v2-table table:has(tr>:nth-child(12)) td{white-space:normal}

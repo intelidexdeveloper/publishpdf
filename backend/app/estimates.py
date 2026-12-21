@@ -25,8 +25,10 @@ MIN_SAMPLES = 3
 STAGES = {"read": ("extract", "render", "validate"), "rebuild": ("render", "validate")}
 
 
-def _per_page_history(s, kind: str) -> float | None:
-    """The median seconds per page of this workspace's recent finished jobs of one kind."""
+def _per_page_history(s, kind: str, start: float = 0.0) -> float | None:
+    """The median seconds per page of this workspace's recent finished jobs of one kind, after
+    taking off the stage's fixed start-up (`start`, which `estimate` adds back once): without
+    that, a short PDF's start-up counted as page time and every estimate after it ran long."""
     from sqlalchemy import select
     from app.models import Job, ReportVersion
     since = datetime.now(timezone.utc) - timedelta(days=HISTORY_DAYS)
@@ -47,7 +49,7 @@ def _per_page_history(s, kind: str) -> float | None:
             continue
         secs = (finished - started).total_seconds()
         if n > 0 and secs > 0:
-            per.append(secs / n)
+            per.append(max(0.0, secs - start) / n)
     return statistics.median(per) if len(per) >= MIN_SAMPLES else None
 
 
@@ -58,7 +60,7 @@ def estimate(s, page_count: int, *, edition: str = "web", what: str = "read") ->
     for stage in STAGES[what]:
         key = "render_exact" if stage == "render" and edition == "exact" else stage
         start, per_page = DEFAULTS[key]
-        seen = _per_page_history(s, stage) if s is not None else None
+        seen = _per_page_history(s, stage, start) if s is not None else None
         total += start + (seen if seen is not None else per_page) * max(1, page_count)
     seconds = int(round(total))
     return {"seconds": seconds, "minutes": max(1, round(seconds / 60)), "label": label(seconds)}
@@ -73,3 +75,50 @@ def label(seconds: float) -> str:
         return f"About {mins} minute{'s' if mins != 1 else ''}"
     h, m = divmod(mins, 60)
     return f"About {h} hour{'s' if h != 1 else ''}" + (f" {m} minutes" if m >= 5 else "")
+
+
+# ------------------------------------------------------------------ credits
+
+# How many of the workspace's pages (AI credits, shown as pages: app.plans) a build uses is what
+# its AI work really cost, so a dense PDF uses more than a light one. Before a build we say about
+# how much, from what this workspace's recent PDFs really used per page (the middle half of them,
+# so the range is honest without one odd PDF stretching it); with too few of its own, the typical
+# rate (plans.CREDITS_PER_PAGE) give or take a quarter.
+CREDIT_HISTORY_DAYS = 90
+CREDIT_SPREAD = 0.25
+
+
+def _credits_per_page_history(s) -> list[float]:
+    from sqlalchemy import text
+    try:
+        with s.begin_nested():
+            rows = s.execute(text("""
+                SELECT sum(u.credits) AS credits, sf.page_count AS pages
+                FROM ai_usage u
+                JOIN report_versions v ON v.id = u.version_id
+                JOIN source_files sf ON sf.id = v.source_file_id
+                WHERE u.created_at >= now() - make_interval(days => :days) AND sf.page_count > 0
+                GROUP BY u.version_id, sf.page_count
+                ORDER BY max(u.created_at) DESC LIMIT 60"""), {"days": CREDIT_HISTORY_DAYS}).all()
+    except Exception:  # noqa: BLE001 - no history to go by: the typical rate
+        return []
+    return sorted(float(r.credits) / int(r.pages) for r in rows if r.credits and float(r.credits) > 0)
+
+
+def credits(s, page_count: int) -> dict[str, Any]:
+    """{"low", "high"} credits and {"pages_low", "pages_high"} as pages, plus "label" ("About
+    55–70 pages") and "basis" ("history" or "typical"): what building a PDF this long will use."""
+    from app import plans
+    n = max(1, page_count)
+    per = _credits_per_page_history(s) if s is not None else []
+    if len(per) >= MIN_SAMPLES:
+        q = statistics.quantiles(per, n=4, method="inclusive") if len(per) > 1 else [per[0]] * 3
+        lo_rate, hi_rate, basis = q[0], q[2], "history"
+    else:
+        rate = plans.CREDITS_PER_PAGE
+        lo_rate, hi_rate, basis = rate * (1 - CREDIT_SPREAD), rate * (1 + CREDIT_SPREAD), "typical"
+    low, high = max(1, round(lo_rate * n)), max(1, round(hi_rate * n))
+    p_lo, p_hi = plans.pages_for(low), plans.pages_for(high)
+    return {"low": low, "high": high, "pages_low": p_lo, "pages_high": p_hi, "basis": basis,
+            "label": f"About {p_lo:,} page{'s' if p_lo != 1 else ''}" if p_lo == p_hi
+            else f"About {p_lo:,}–{p_hi:,} pages"}

@@ -4,13 +4,14 @@ import { api, del, post, put, REPORT_TYPE_LABEL, upload, useTenantRole, type Rep
 import { useMe } from "../App";
 import DesignPicker, { type PdfReport, type ThemeT } from "../components/DesignPicker";
 import { Button, Spinner } from "../components/Spinner";
+import { formatSize } from "../components/UploadFlow";
 import { STEP } from "../steps";
 import { useTenantId } from "../workspace";
 
 export default function Theme() {
   const tenantId = useTenantId();
   const me = useMe().data;
-  const { isAdmin } = useTenantRole(me, tenantId);
+  const { canEdit: isAdmin } = useTenantRole(me, tenantId);  // admins and editors
   const qc = useQueryClient();
   const settings = useQuery({ queryKey: ["settings", tenantId], queryFn: () => api<{ theme: ThemeT }>(`/api/tenants/${tenantId}/settings`) });
   // The reports whose PDF "Match a report's PDF" can read, newest first.
@@ -52,15 +53,21 @@ export default function Theme() {
   );
 }
 
-function Logo({ tenantId, has, onChange, disabled }: { tenantId: string; has: boolean; onChange: () => void; disabled: boolean }) {
+/** The logo limit (backend/app/render/analyze.py LOGO_MAX_BYTES), in the decimal MB file browsers show. */
+const LOGO_MAX_BYTES = 2_000_000;
+
+/** The workspace logo: upload, replace or remove (also offered in a report's Design step). */
+export function Logo({ tenantId, has, onChange, disabled }: { tenantId: string; has: boolean; onChange: () => void; disabled: boolean }) {
   const [err, setErr] = useState<string | null>(null);
   const [v, setV] = useState(0);
   const [busy, setBusy] = useState<null | "upload" | "remove">(null);
+  const [picked, setPicked] = useState<{ name: string; size: number } | null>(null);
   return (
     <div className="card row" style={{ justifyContent: "space-between" }}>
       <div className="row">
         <strong>Logo</strong>
         {has && <img className="logo-thumb" src={`/api/tenants/${tenantId}/theme/logo?v=${v}`} alt="Current logo" />}
+        <span className="muted small">{picked ? `${picked.name} · ${formatSize(picked.size)}. ` : ""}PNG, JPG or WebP, up to {formatSize(LOGO_MAX_BYTES)}.</span>
       </div>
       {!disabled && (
         <div className="btn-row">
@@ -69,6 +76,11 @@ function Logo({ tenantId, has, onChange, disabled }: { tenantId: string; has: bo
             {busy === "upload" && <Spinner label="Uploading the logo" />}
             <input type="file" hidden disabled={busy !== null} accept="image/png,image/jpeg,image/webp" onChange={async (e) => {
               const f = e.target.files?.[0]; if (!f) return;
+              setPicked({ name: f.name, size: f.size });
+              if (f.size > LOGO_MAX_BYTES) {   // say so before uploading, in the same MB the file browser shows
+                setErr(`This logo is ${formatSize(f.size)}. The limit is ${formatSize(LOGO_MAX_BYTES)}: save it smaller and try again.`);
+                e.target.value = ""; return;
+              }
               const form = new FormData(); form.append("file", f);
               setBusy("upload");
               try { await upload(`/api/tenants/${tenantId}/theme/logo`, form); setErr(null); setV((x) => x + 1); onChange(); } catch (x) { setErr((x as Error).message); }

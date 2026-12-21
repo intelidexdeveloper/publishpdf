@@ -13,7 +13,7 @@
       "required": ["company", "report_type", "fiscal_year", "period", "currency", "reporting_unit", "source_pdf", "extraction", "version"],
       "properties": {
         "company": { "type": "string", "minLength": 1 },
-        "report_type": { "enum": ["quarterly_results", "investor_presentation", "annual_report", "other"] },
+        "report_type": { "enum": ["quarterly_results", "investor_presentation", "annual_report", "other", "general"] },
         "fiscal_year": { "type": "integer", "minimum": 1990, "maximum": 2100 },
         "period": { "enum": ["q1", "q2", "q3", "q4", "h1", "h2", "9m", "fy"] },
         "period_label": { "type": "string" },

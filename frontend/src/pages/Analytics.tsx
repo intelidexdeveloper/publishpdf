@@ -9,9 +9,14 @@ const GA4_ID = /^G-[A-Z0-9]{10}$/;
 
 interface Stats {
   days: number;
-  reports: { report_id: string; label: string; views: number; crawlers: Record<string, number> }[];
-  daily: { day: string; views: number; crawler_visits: number }[];
+  totals: { visitors: number; views: number; crawler_visits: number };
+  /** The first day visitors were counted (earlier visits count only as views); null: none yet. */
+  visitors_since: string | null;
+  reports: { report_id: string; label: string; visitors: number; views: number; crawlers: Record<string, number> }[];
+  daily: { day: string; visitors: number; views: number; crawler_visits: number }[];
 }
+
+const fmtDay = (iso: string) => new Date(iso + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 
 export default function Analytics() {
   const tenantId = useTenantId();
@@ -35,6 +40,8 @@ export default function Analytics() {
   const gidBad = !!gid.trim() && !GA4_ID.test(gid.trim());
   function submit(e: FormEvent) { e.preventDefault(); if (!gidBad) save.mutate(); }
 
+  const periodStart = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10);
+  const visitorsLate = !!stats.data?.visitors_since && stats.data.visitors_since > periodStart;
   const maxDay = Math.max(1, ...(stats.data?.daily.map((d) => d.views + d.crawler_visits) ?? [1]));
   const crawlers = new Map<string, number>();
   stats.data?.reports.forEach((r) => Object.entries(r.crawlers).forEach(([k, n]) => crawlers.set(k, (crawlers.get(k) ?? 0) + n)));
@@ -79,24 +86,32 @@ export default function Analytics() {
         {stats.isError && <p className="error">{stats.error.message}</p>}
         <p className="muted small" style={{ margin: "0 0 10px" }}>Counted by PublishPDF's servers as pages of your published reports are served:
           no cookies and no Google Analytics needed. Your GA reports may differ, since they count only visitors who accept cookies.</p>
+        <p className="muted small" style={{ margin: "0 0 10px" }}><strong className="ink">Visitors</strong> are different people, each counted once a day
+          (someone who comes back on another day counts again). <strong className="ink">Page views</strong> count every time a page is opened, reloads included.
+          {visitorsLate && <> Visitors are counted from {fmtDay(stats.data!.visitors_since!)}; earlier visits show only as page views.</>}</p>
         {stats.data && stats.data.daily.length === 0 && <p className="muted">No visits yet. Publish a report and share its link.</p>}
         {stats.data && stats.data.daily.length > 0 && (
           <>
+            <div className="stat-row" style={{ marginBottom: 12 }}>
+              <div className="stat"><span className="stat-n">{stats.data.totals.visitors.toLocaleString()}</span><span className="stat-l">visitors</span></div>
+              <div className="stat"><span className="stat-n">{stats.data.totals.views.toLocaleString()}</span><span className="stat-l">page views</span></div>
+              <div className="stat"><span className="stat-n muted">{stats.data.totals.crawler_visits.toLocaleString()}</span><span className="stat-l">AI and search crawler visits</span></div>
+            </div>
             <div className="bars" role="img" aria-label="Daily visits: people and crawlers">
               {stats.data.daily.map((d) => (
-                <div key={d.day} className="bar" title={`${d.day}: ${d.views} people, ${d.crawler_visits} crawler visits`}>
+                <div key={d.day} className="bar" title={`${d.day}: ${d.visitors} visitors, ${d.views} page views, ${d.crawler_visits} crawler visits`}>
                   <span className="b-bot" style={{ height: `${(d.crawler_visits / maxDay) * 100}%` }} />
                   <span className="b-human" style={{ height: `${(d.views / maxDay) * 100}%` }} />
                 </div>
               ))}
             </div>
-            <p className="legend small"><i className="b-human" /> people <i className="b-bot" /> AI and search crawlers</p>
+            <p className="legend small"><i className="b-human" /> page views by people <i className="b-bot" /> AI and search crawlers</p>
             <h3>By report</h3>
             <table>
-              <thead><tr><th scope="col">Report</th><th scope="col">Page views</th><th scope="col">Crawler visits</th></tr></thead>
+              <thead><tr><th scope="col">Report</th><th scope="col">Visitors</th><th scope="col">Page views</th><th scope="col">Crawler visits</th></tr></thead>
               <tbody>
                 {stats.data.reports.map((r) => (
-                  <tr key={r.report_id}><td>{r.label}</td><td>{r.views}</td>
+                  <tr key={r.report_id}><td>{r.label}</td><td>{r.visitors}</td><td>{r.views}</td>
                     <td className="small">{Object.entries(r.crawlers).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${k} ${n}`).join(" · ") || "–"}</td></tr>
                 ))}
               </tbody>

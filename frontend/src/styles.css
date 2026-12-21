@@ -105,6 +105,7 @@ td, th, .stat-n, .count, .fig, table.schema-table { font-variant-numeric: tabula
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
 .field.inline { flex-direction: row; align-items: center; gap: 8px; margin: 0; }
 .label { font-size: 12px; color: var(--text-2); font-weight: 600; letter-spacing: -.01em; }
+.req { color: var(--danger, #c62828); font-weight: 700; margin-left: 1px; }
 .hint { font-size: .8rem; color: var(--muted); }
 input, select, textarea { font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm); padding: 7px 10px; min-width: 0; transition: border-color .12s, box-shadow .12s; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus); }
@@ -764,6 +765,7 @@ button.link.danger-link { color: var(--danger, #b42318); }
 .swatches { display: flex; align-items: center; gap: 6px; min-height: 22px; }
 .swatch { width: 22px; height: 22px; border-radius: 6px; border: 1px solid rgba(0,0,0,.12); }
 .swatch-font { margin-left: 6px; font-size: .9rem; color: var(--text); }
+.ready-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
 .ready-time { display: flex; flex-direction: column; gap: 2px; padding: 16px; border-radius: var(--radius); background: var(--accent-50); border: 1px solid var(--border); }
 .ready-time strong { font-size: 1.5rem; line-height: 1.2; }
 .ready-summary { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 0; font-size: .9rem; }

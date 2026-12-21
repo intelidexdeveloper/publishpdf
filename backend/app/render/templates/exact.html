@@ -44,7 +44,7 @@
       <header class="exact-head" data-nocheck="title">
         <p class="web-eyebrow">{{ meta("company", m.company) }}</p>
         {%- if hero_title %}<h1>{{ meta("title", hero_title) }}</h1>{% else %}<h1>{{ hero_kind or company }}</h1>{% endif %}
-        <p class="exact-actions">{% if next %}<a class="btn btn-primary" href="{{ next.href }}">Next: {{ next.title }} <span class="arr" aria-hidden="true">→</span></a>{% endif %}<a class="btn" href="{{ pdf_href }}">Download the PDF</a></p>
+        <p class="exact-actions">{% if next %}<a class="btn btn-primary" href="{{ next.href }}">Next: {{ next.title }} <span class="arr" aria-hidden="true">→</span></a>{% endif %}<a class="btn" href="{{ pdf_href }}" download>Download the PDF</a></p>
       </header>
       {%- else %}
       {{ breadcrumb(company, current.title) }}
@@ -61,7 +61,7 @@
     <header class="exact-head" data-nocheck="title">
       <p class="web-eyebrow">{{ meta("company", m.company) }}</p>
       {%- if hero_title %}<h1>{{ meta("title", hero_title) }}</h1>{% else %}<h1>{{ hero_kind or company }}</h1>{% endif %}
-      <p class="exact-actions"><a class="btn" href="{{ pdf_href }}">Download the PDF</a></p>
+      <p class="exact-actions"><a class="btn" href="{{ pdf_href }}" download>Download the PDF</a></p>
     </header>
     {{ page_list() }}
     {{ locked_notice() }}

@@ -1045,8 +1045,12 @@ def _numbers_rows(schema: dict, blk: dict, c: int) -> bool:
 def check_period_unit(schema: dict, checked: set[str] | None = None) -> list[Issue]:
     """`checked` gets every figure in the tables it checks (their unit label, and each value's
     period against its column). Figures outside tables have no table unit or column to check."""
-    issues = []
+    issues: list[Issue] = []
     meta = schema["metadata"]
+    if meta.get("report_type") == "general":
+        # Not a financial document (a brochure, a course book): it has no report unit or
+        # periods to check against, so unit, period and currency-sign notes would only be noise.
+        return issues
     mentioned = set(schema.get("units_mentioned", []))
     mixed = {"crore", "lakh"} <= mentioned
     for sec in schema["sections"]:

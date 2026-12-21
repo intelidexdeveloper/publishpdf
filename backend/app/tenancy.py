@@ -15,25 +15,27 @@ from dataclasses import dataclass
 
 class Role(str, enum.Enum):
     client_admin = "client_admin"
+    client_editor = "client_editor"      # works on reports end to end; doesn't run the workspace
     client_reviewer = "client_reviewer"
 
 
 # What each role may do. Platform admins bypass this table (they act across tenants).
 PERMISSIONS: dict[str, set[Role]] = {
-    "report.view": {Role.client_admin, Role.client_reviewer},
-    "report.upload": {Role.client_admin},
-    "report.comment": {Role.client_admin, Role.client_reviewer},
-    "report.flag_issue": {Role.client_admin, Role.client_reviewer},
-    "report.edit_figure": {Role.client_admin},
-    "report.publish": {Role.client_admin},
+    "report.view": {Role.client_admin, Role.client_editor, Role.client_reviewer},
+    "report.upload": {Role.client_admin, Role.client_editor},
+    "report.comment": {Role.client_admin, Role.client_editor, Role.client_reviewer},
+    "report.flag_issue": {Role.client_admin, Role.client_editor, Role.client_reviewer},
+    "report.edit_figure": {Role.client_admin, Role.client_editor},
+    "report.publish": {Role.client_admin, Role.client_editor},
     "report.delete": {Role.client_admin},
-    "theme.manage": {Role.client_admin},
+    "theme.manage": {Role.client_admin, Role.client_editor},
+    "settings.manage": {Role.client_admin},     # disclaimer, search/AI crawler policy
     "domain.manage": {Role.client_admin},
     "analytics.manage": {Role.client_admin},
-    "team.view": {Role.client_admin, Role.client_reviewer},
+    "team.view": {Role.client_admin, Role.client_editor, Role.client_reviewer},
     "team.manage": {Role.client_admin},
     "audit.view": {Role.client_admin},
-    "jobs.view": {Role.client_admin, Role.client_reviewer},
+    "jobs.view": {Role.client_admin, Role.client_editor, Role.client_reviewer},
 }
 
 

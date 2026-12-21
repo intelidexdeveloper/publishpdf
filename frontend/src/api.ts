@@ -29,7 +29,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
 export const post = <T>(path: string, body?: unknown) =>
   api<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });
 
-export type Role = "client_admin" | "client_reviewer";
+export type Role = "client_admin" | "client_editor" | "client_reviewer";
 
 /** The server's answer when the free trial doesn't allow something (backend/app/trial.py):
  *  the dashboard then offers the plans. */
@@ -59,6 +59,7 @@ export interface Job {
 
 export const ROLE_LABEL: Record<Role, string> = {
   client_admin: "Admin",
+  client_editor: "Editor",
   client_reviewer: "Reviewer",
 };
 
@@ -77,12 +78,13 @@ export async function upload<T>(path: string, form: FormData): Promise<T> {
 export const put = <T>(path: string, body: unknown) => api<T>(path, { method: "PUT", body: JSON.stringify(body) });
 export const del = <T>(path: string) => api<T>(path, { method: "DELETE" });
 
-export type ReportType = "quarterly_results" | "investor_presentation" | "annual_report" | "other";
+export type ReportType = "quarterly_results" | "investor_presentation" | "annual_report" | "other" | "general";
 export const REPORT_TYPE_LABEL: Record<ReportType, string> = {
   quarterly_results: "Quarterly results",
   investor_presentation: "Investor presentation",
   annual_report: "Annual report",
   other: "Other",
+  general: "General document",
 };
 export const PERIOD_OPTIONS: [string, string][] = [
   ["q1", "Q1"], ["q2", "Q2"], ["q3", "Q3"], ["q4", "Q4"], ["h1", "H1 (half year)"], ["h2", "H2"], ["9m", "Nine months"], ["fy", "Full year"],
@@ -145,6 +147,8 @@ export interface VersionDetail extends Version {
   queue: { waiting: boolean; waiting_seconds: number; workers_alive: number | null; stalled: boolean } | null;
   /** Seconds this version has been processing (server clock); null unless processing has begun. */
   elapsed_seconds?: number | null;
+  /** How long the current run should take in all (backend/app/estimates.py), while processing. */
+  estimate_seconds?: number | null;
   /** Why the page's footer disclaimer stops publishing (unfinished, or older than Settings); null when fine. */
   disclaimer_problem?: string | null;
   /** Where the page's design came from (absent on an older API). */
@@ -290,5 +294,7 @@ export const VERSION_STATUS_LABEL: Record<Version["status"], string> = {
 export function useTenantRole(me: Me | null | undefined, tenantId: string | undefined) {
   const t = me?.tenants.find((x) => x.id === tenantId);
   const admin = !!me?.user.is_platform_admin || t?.role === "client_admin";
-  return { tenant: t, isAdmin: admin };
+  // Editors work on reports like admins (upload, decide, design, publish) but don't run the
+  // workspace (team, domain, billing, settings): backend/app/tenancy.py PERMISSIONS.
+  return { tenant: t, isAdmin: admin, canEdit: admin || t?.role === "client_editor" };
 }

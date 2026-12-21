@@ -33,7 +33,7 @@ from app.extraction.tokens import (
 PIPELINE_VERSION = "1.0.0"
 SCHEMA_VERSION = "1.0"
 
-REPORT_TYPES = ("quarterly_results", "investor_presentation", "annual_report", "other")
+REPORT_TYPES = ("quarterly_results", "investor_presentation", "annual_report", "other", "general")
 
 
 def _r(v: float) -> float:

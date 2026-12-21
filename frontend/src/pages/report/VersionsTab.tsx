@@ -9,9 +9,28 @@ import { reportPath } from "../../paths";
 import { STEPS } from "../../steps";
 import { useWorkspaceSlug } from "../../workspace";
 
+/** "Edit a copy" of a published version: makes (or, asked twice, reuses) an editable copy that
+ *  keeps the published checks, and opens it at Review, where the design, the figures and the page
+ *  are changed. Never back at Step 1: its figures were already checked. */
+export function useEditCopy(tenantId: string, report: Report, onError: (m: string) => void) {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const ws = useWorkspaceSlug();
+  return useMutation({
+    mutationFn: (vid: string) => post<Version>(`/api/tenants/${tenantId}/reports/${report.id}/versions/${vid}/draft`),
+    onSuccess: async (copy) => {
+      await Promise.all([qc.invalidateQueries({ queryKey: ["report", report.id] }), qc.invalidateQueries({ queryKey: ["reports", tenantId] })]);
+      const newest = qc.getQueryData<Report>(["report", report.id])?.versions?.[0];
+      navigate(reportPath(ws, report, "review", { version: newest && newest.id !== copy.id ? copy.version_no : undefined }));
+      window.scrollTo(0, 0);
+    },
+    onError: (e: Error) => onError(e.message),
+  });
+}
+
 export default function VersionsTab({ tenantId, report, current }: { tenantId: string; report: Report; current?: VersionDetail }) {
   const me = useMe().data;
-  const { isAdmin } = useTenantRole(me, tenantId);
+  const { canEdit: isAdmin } = useTenantRole(me, tenantId);  // admins and editors
   const qc = useQueryClient();
   const navigate = useNavigate();
   const ws = useWorkspaceSlug();
@@ -32,12 +51,7 @@ export default function VersionsTab({ tenantId, report, current }: { tenantId: s
     mutationFn: (vid: string) => post(`/api/tenants/${tenantId}/reports/${report.id}/rollback`, { version_id: vid }),
     onSuccess: () => { done(); }, onError: (e: Error) => setErr(e.message),
   });
-  const draft = useMutation({
-    mutationFn: (vid: string) => post<{ id: string }>(`/api/tenants/${tenantId}/reports/${report.id}/versions/${vid}/draft`),
-    // the copy is the newest version: the report's address without ?version
-    onSuccess: async () => { await done(); navigate(reportPath(ws, report, undefined, { tab: "status" })); },
-    onError: (e: Error) => setErr(e.message),
-  });
+  const draft = useEditCopy(tenantId, report, setErr);
   const versions = r.data?.versions ?? report.versions ?? [];
   // The version on screen: when its page was last built, if that was after it was made.
   const built = current?.jobs.filter((j) => j.kind === "pipeline.render" && j.status === "succeeded" && j.finished_at)
@@ -45,7 +59,7 @@ export default function VersionsTab({ tenantId, report, current }: { tenantId: s
   const lastBuilt = current && built && Date.parse(built) - Date.parse(current.created_at) > 5 * 60_000 ? built : null;
   return (
     <div className="stack">
-      <p className="muted">A published version never changes. To change a page that's already live, choose <strong>Edit a copy</strong>: it makes a new version to review and publish, and the live page stays as it is until you publish the copy. Rolling back makes an earlier published version live again.</p>
+      <p className="muted">A published version never changes. To change a page that's already live, choose <strong>Edit a copy</strong>: it opens a copy at Review, where you can change the design or the figures and publish again. The checks already done carry over, and the live page stays as it is until you publish the copy. Rolling back makes an earlier published version live again.</p>
       {err && <p className="error" role="alert">{err}</p>}
       <table>
         <thead><tr><th scope="col">Version</th><th scope="col">Status</th><th scope="col">Created</th><th scope="col">Published</th><th scope="col">Checks</th><th scope="col"><span className="sr-only">Actions</span></th></tr></thead>

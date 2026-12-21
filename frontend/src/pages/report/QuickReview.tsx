@@ -227,6 +227,14 @@ export default function QuickReview({ tenantId, report, version, onShowAll, onDo
       <div className="qr-head">
         <div>
           <h2 className="qr-title">Check {shown.length === 1 ? "this item" : `these ${shown.length} items`} against your PDF</h2>
+          {(() => {
+            // say how the list splits, so it matches the "need your attention" / "notes" cards above
+            const must = items.filter((g) => g.lead.severity === "blocking").length;
+            const notes = items.length - must;
+            return <p className="small" style={{ margin: "2px 0 6px", fontWeight: 600 }}>
+              {must} need{must === 1 ? "s" : ""} a decision{notes ? ` · ${notes} ${notes === 1 ? "is a note" : "are notes"} (optional)` : ""}
+            </p>;
+          })()}
           <p className="muted small">Everything we'd like you to look at is here, in one list. Each picture is the spot in your PDF (outlined in red).
             {" "}Compare each one with your PDF and mark it <strong>Correct</strong> or <strong>Wrong</strong>: nothing is approved until you choose. Then save once.</p>
         </div>

@@ -13,7 +13,7 @@ interface CommentRow { id: string; section_id: string; body: string; by: string;
 
 export default function PreviewTab({ tenantId, report, version, hidePublish = false }: { tenantId: string; report: Report; version: VersionDetail; hidePublish?: boolean }) {
   const me = useMe().data;
-  const { isAdmin } = useTenantRole(me, tenantId);
+  const { canEdit: isAdmin } = useTenantRole(me, tenantId);  // admins and editors
   const qc = useQueryClient();
   const base = `/api/tenants/${tenantId}/reports/${report.id}/versions/${version.id}`;
   const [width, setWidth] = useState<"desktop" | "mobile">("desktop");
@@ -185,7 +185,7 @@ export function PublishPanel({ tenantId, report, version, isAdmin, siteOrigin, o
     previewUrl={`/api/tenants/${tenantId}/reports/${report.id}/versions/${version.id}/preview`} />;
   const why = !ready ? (reasons.length === 1 ? reasons[0] : "Sort the items listed above first.") : !confirmed ? "Tick the box above first." : null;
   return (
-    <div className="card publish">
+    <div className="card publish" id="publish-panel" style={{ scrollMarginTop: 16 }}>
       <h2>Approve and publish</h2>
       {!isAdmin ? (
         <>{summary}<p className="muted">Only a workspace admin can publish. You can leave comments and flag issues.</p></>

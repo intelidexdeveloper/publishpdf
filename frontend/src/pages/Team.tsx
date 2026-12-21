@@ -59,8 +59,9 @@ export default function Team() {
     <>
       <h1>Team</h1>
       <p className="muted">
-        Admins can upload, change settings, and approve and publish. Reviewers can view reports, leave comments and
-        flag issues, but can't publish.
+        Admins can do everything, including the team, domain, billing and settings. Editors can upload, fix,
+        design, approve and publish reports, but can't manage the workspace. Reviewers can view reports, leave
+        comments and flag issues, but can't publish.
       </p>
       {error && <p className="error" role="alert">{error}</p>}
       {canManage && (
@@ -68,6 +69,7 @@ export default function Team() {
           <input type="email" required placeholder="colleague@company.com" value={email} onChange={(e) => setEmail(e.target.value)} aria-label="Email to invite" />
           <select value={role} onChange={(e) => setRole(e.target.value as Role)} aria-label="Role">
             <option value="client_reviewer">Reviewer</option>
+            <option value="client_editor">Editor</option>
             <option value="client_admin">Admin</option>
           </select>
           <Button className="primary" busy={invite.isPending} busyLabel="Sending the invitation">Send invitation</Button>
@@ -98,6 +100,7 @@ export default function Team() {
                         onChange={(e) => changeRole.mutate({ userId: m.user_id, role: e.target.value as Role })}
                       >
                         <option value="client_reviewer">Reviewer</option>
+                        <option value="client_editor">Editor</option>
                         <option value="client_admin">Admin</option>
                       </select>
                       {changeRole.isPending && changeRole.variables?.userId === m.user_id && <Spinner label="Changing the role" />}

@@ -113,3 +113,54 @@ def test_files_a_page_loads_by_itself_are_not_visits():
                  "/fy2026/q1/report/report.pdf", "/robots.txt", "/sitemap.xml", "/fy2026/q1/report/figures.csv",
                  "/llms.txt", "/webp-guide/"):
         assert not is_asset(path), path
+
+
+def test_a_visitor_code_is_one_person_on_one_day_and_never_the_ip_address():
+    from datetime import date
+    from app.public import visitor_id
+    day, ua = date(2026, 12, 21), "Mozilla/5.0"
+    code = visitor_id("t1", "203.0.113.5", ua, day)
+    assert code == visitor_id("t1", "203.0.113.5", ua, day)              # same person, same day
+    assert code != visitor_id("t1", "203.0.113.5", ua, date(2026, 12, 22))  # new code every day
+    assert code != visitor_id("t2", "203.0.113.5", ua, day)              # not comparable across workspaces
+    assert code != visitor_id("t1", "203.0.113.6", ua, day)
+    assert code != visitor_id("t1", "203.0.113.5", "Other browser", day)
+    assert "203.0.113.5" not in code and len(code) == 20
+
+
+def test_unique_visitors_per_report_and_per_day(admin_client):  # noqa: F811
+    admin, t, _ = admin_client
+    up = upload(admin, t, "acme_q2fy26_results.pdf", period="q4")
+    rid, vid = up["report_id"], up["version"]["id"]
+    drain()
+    assert admin.post(f"/api/tenants/{t.id}/reports/{rid}/versions/{vid}/publish",
+                      json={"confirm_reviewed": True}).status_code == 200
+
+    from app.public import app as public_app, clear_caches
+    clear_caches()
+    pub = TestClient(public_app)
+    host = f"{t.slug}.preview.platform.example.com"
+
+    def visit(ip, ua="Mozilla/5.0", path="/fy2026/q4/results/"):
+        assert pub.get(path, headers={"host": host, "user-agent": ua, "x-forwarded-for": f"{ip}, 10.0.0.1"}).status_code == 200
+
+    visit("203.0.113.5")
+    visit("203.0.113.5")                                   # a reload: a view, not a new visitor
+    visit("203.0.113.5", path="/fy2026/q4/results/report.md")  # the same person opening the Markdown copy
+    visit("203.0.113.6")                                   # someone else
+    visit("203.0.113.7", ua="Mozilla/5.0 (compatible; GPTBot/1.2)")  # a crawler is not a visitor
+
+    stats = admin.get(f"/api/tenants/{t.id}/analytics/stats").json()
+    rep = next(r for r in stats["reports"] if r["report_id"] == rid)
+    assert (rep["visitors"], rep["views"], rep["crawlers"]) == (2, 4, {"GPTBot": 1})
+    assert stats["totals"] == {"visitors": 2, "views": 4, "crawler_visits": 1}
+    assert [(d["visitors"], d["views"], d["crawler_visits"]) for d in stats["daily"]] == [(2, 4, 1)]
+    assert stats["visitors_since"] == stats["daily"][0]["day"]
+
+    from sqlalchemy import select as _select
+    from app import db as _db
+    from app.models import EdgeHit
+    from app.tenancy import worker_context
+    with _db.session(worker_context(t.id)) as s:
+        stored = s.scalars(_select(EdgeHit.visitor).where(EdgeHit.tenant_id == t.id)).all()
+    assert all(v and "203.0.113" not in v for v in stored)  # no IP address is kept

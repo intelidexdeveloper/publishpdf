@@ -69,7 +69,7 @@
         {%- for b in cover_text|default([]) %}<p class="web-cover-line">{{ runs(b.runs, figures) }}</p>{% endfor %}
         <p class="web-actions">
           {%- if start_href or first_q %}<a class="btn btn-primary" href="{{ start_href or ('#' + first_q.slug) }}">{{ 'Start reading' if mode == 'full' else 'Read the report' }} <span class="arr" aria-hidden="true">{{ '↓' if mode == 'full' else '→' }}</span></a>{% endif %}
-          <a class="btn" href="{{ pdf_href }}">Download the PDF</a>
+          <a class="btn" href="{{ pdf_href }}" download>Download the PDF</a>
         </p>
       </div>
       {%- if cover %}{{ designed_page(cover, 'web-cover') }}{% endif %}

@@ -238,12 +238,16 @@ def fetch_logo(url: str) -> tuple[bytes, str]:
 
 
 LOGO_TYPES = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}
+# The logo limit, in decimal MB as a computer's file browser shows sizes (frontend formatSize),
+# so a file Finder calls "1.8 MB" is under a "2 MB" limit here too.
+LOGO_MAX_BYTES = 2_000_000
 
 
 def validate_logo(data: bytes, ctype: str = "") -> tuple[bytes, str]:
     """Only raster images (no SVG: it can carry scripts). Re-encode to strip metadata."""
-    if len(data) > 1024 * 1024:
-        raise FetchError("The logo must be under 1 MB.")
+    if len(data) > LOGO_MAX_BYTES:
+        raise FetchError(f"This logo is {len(data) / 1e6:.1f} MB. The limit is {LOGO_MAX_BYTES // 1_000_000} MB: "
+                         "save it smaller (for example as a PNG under 1000 px wide) and try again.")
     try:
         im = Image.open(io.BytesIO(data))
         fmt = im.format

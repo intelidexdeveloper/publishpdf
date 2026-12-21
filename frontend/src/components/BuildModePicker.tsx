@@ -94,14 +94,17 @@ const pagesText = (credits: number) => `${pagesFor(credits).toLocaleString()} pa
 const creditText = (o: BuildOption) => (o.max_credits === 0 ? "Free" : `Up to ${pagesText(o.max_credits)}`);
 
 /** The ways to build a PDF's page: what each does and the most of the allowance it can use. */
-export default function BuildModePicker({ data, value, onChange, current }: {
+export default function BuildModePicker({ data, value, onChange, current, usage }: {
   data: BuildOptions; value: BuildMode; onChange: (m: BuildMode) => void; current?: BuildMode | null;
+  /** About what this PDF will really use (backend/app/estimates.py credits): shown instead of the caps. */
+  usage?: { low: number; high: number; label: string } | null;
 }) {
   const a = data.allowance;
   const chosen = data.options.find((o) => o.mode === value);
   // What AI may still spend: the month's allowance left plus any bought top-ups.
   const left = a ? (a.available ?? a.remaining) : null;
-  const short = !!chosen && left !== null && chosen.max_credits > left;
+  const short = !!chosen && left !== null && (usage ? usage.high : chosen.max_credits) > left;
+  const priceText = (o: BuildOption) => (usage && o.max_credits ? usage.label : creditText(o));
   return (
     <fieldset className="build-picker">
       <legend>How should we build the web page?</legend>
@@ -119,8 +122,8 @@ export default function BuildModePicker({ data, value, onChange, current }: {
                 <span className="bo-spark" aria-hidden><IconSparkle size={16} /></span>
               </span>
               <span className="bo-price">
-                <span className={`bo-credits${o.max_credits ? "" : " free"}`}>{creditText(o)}</span>
-                {o.max_credits > 0 && <span className="bo-usd">of your monthly pages, at most</span>}
+                <span className={`bo-credits${o.max_credits ? "" : " free"}`}>{priceText(o)}</span>
+                {o.max_credits > 0 && <span className="bo-usd">{usage ? "of your monthly pages, likely" : "of your monthly pages, at most"}</span>}
                 {current === o.mode && <span className="badge">Current</span>}
               </span>
               <span className="bo-summary">{SUMMARY[o.mode]}</span>
@@ -128,7 +131,7 @@ export default function BuildModePicker({ data, value, onChange, current }: {
                 {points(o, data.checks).map((p) => <li key={p}><IconCheck size={14} />{p}</li>)}
               </ul>
               <span className="bo-best">Best for: {BEST[o.mode]}</span>
-              {o.mode === "full" && o.max_credits > 0 && (
+              {!usage && o.mode === "full" && o.max_credits > 0 && (
                 <span className="bo-split">Layout up to {pagesText(o.parts.layout)} · double-check up to {pagesText(o.parts.check)}{o.labels_available ? ` · labels up to ${pagesText(o.parts.labels)}` : ""}</span>
               )}
               {!o.available && <span className="error small">{o.unavailable_reason}</span>}
@@ -137,8 +140,9 @@ export default function BuildModePicker({ data, value, onChange, current }: {
         })}
       </div>
       <p className="bo-note">
-        Pages shown are the most of your monthly pages an option can use. Most PDFs use far less: only design-heavy pages go
-        to the AI, a layout already made for this PDF is reused for free, and the double-check only runs if figures are flagged.
+        {usage ? "Pages shown are what PDFs like this one really used. You're charged only for the AI work your PDF needs, so dense pages use more than light ones."
+          : <>Pages shown are the most of your monthly pages an option can use. Most PDFs use far less: only design-heavy pages go
+        to the AI, a layout already made for this PDF is reused for free, and the double-check only runs if figures are flagged.</>}
         {a && (a.limit === null ? " Your workspace has no monthly limit." :
           ` You have about ${pagesText(a.remaining!)} of ${pagesText(a.limit)} left this month` +
           (a.balance ? `, plus about ${pagesText(a.balance)} you added.` : "."))}
@@ -158,7 +162,7 @@ export default function BuildModePicker({ data, value, onChange, current }: {
               {rows(data.checks).map((r) => (
                 <tr key={r.label}><th scope="row">{r.label}</th>{data.options.map((o) => <td key={o.mode}>{r.cells[o.mode]}</td>)}</tr>
               ))}
-              <tr><th scope="row">Most pages this PDF can use</th>{data.options.map((o) => <td key={o.mode}><strong>{creditText(o)}</strong></td>)}</tr>
+              <tr><th scope="row">{usage ? "Pages this PDF will likely use" : "Most pages this PDF can use"}</th>{data.options.map((o) => <td key={o.mode}><strong>{priceText(o)}</strong></td>)}</tr>
             </tbody>
           </table>
         </div>

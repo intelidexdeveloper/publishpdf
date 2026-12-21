@@ -32,8 +32,9 @@ const STAGE_ORDER = ["queued", "extract", "render", "validate", "done"];
 // Roughly how much of the wall-clock time each stage takes, so the bar advances at an even
 // pace and the time-left estimate is honest (the three stages each walk the pages/checks).
 // extract reads the PDF, render builds + saves every page, validate runs the checks.
-const STAGE_WEIGHT = { extract: 0.30, render: 0.45, validate: 0.25 };
-const STAGE_START = { extract: 0, render: 0.30, validate: 0.75 };  // cumulative weight before each
+// (Reading the PDF is most of it: one AI request per page. backend/app/estimates.py DEFAULTS.)
+const STAGE_WEIGHT = { extract: 0.65, render: 0.12, validate: 0.23 };
+const STAGE_START = { extract: 0, render: 0.65, validate: 0.77 };  // cumulative weight before each
 
 // Progress as a single fraction (0–1) of the whole job, used for BOTH the bar width and the
 // time-left estimate so the two always agree. `exact` means we have a real X-of-Y count.
@@ -56,7 +57,7 @@ function stageProgress(stage: string | null, status: string): { frac: number; la
   const key = s.split(":")[0];
   const i = Math.max(0, STAGE_ORDER.indexOf(key));
   const label = { queued: "Waiting to start", extract: "Reading the PDF", render: "Building the web page", validate: "Checking every figure" }[key] ?? "Working";
-  return { frac: [0.03, 0.15, 0.5, 0.85][i] ?? 0.5, label, exact: false };
+  return { frac: [0.03, STAGE_START.extract + 0.05, STAGE_START.render, STAGE_START.validate][i] ?? 0.5, label, exact: false };
 }
 
 // Coarse buckets for a seconds-remaining value ("about", never an exact countdown).
@@ -76,14 +77,27 @@ type EtaFloor = { vid: string; secs: number; at: number; maxFrac: number; movedA
 // advanced for a while — a phase that reports nothing, or a genuine stall — we stop the countdown
 // and say so, rather than letting an earlier "under a minute" tick toward a zero that never comes.
 function timeLeft(frac: number, exact: boolean, elapsed: number | null | undefined, vid: string,
-                  floor: React.MutableRefObject<EtaFloor | null>): string | null {
+                  floor: React.MutableRefObject<EtaFloor | null>, estimate?: number | null): string | null {
   if (frac >= 0.985) return "Almost done";
-  if (elapsed == null || elapsed < 8 || frac < 0.05) return "Estimating time left…";
+  if (elapsed == null || elapsed < 8) return estimate ? formatTimeLeft(estimate) : "Estimating time left…";
+  if (frac < 0.05 && !estimate) return "Estimating time left…";
   // Carry the floor only within one run; a new version or a clock that went backwards resets it.
   const prev = floor.current && floor.current.vid === vid && elapsed >= floor.current.at ? floor.current : null;
   const maxFrac = Math.max(frac, prev?.maxFrac ?? 0);
   const movedAt = prev && frac <= prev.maxFrac + 1e-4 ? prev.movedAt : elapsed;   // when the bar last advanced
-  const projection = (elapsed * (1 - frac)) / frac;
+  // Start from the estimate the upload screen showed (the server's, from this workspace's past
+  // builds) and count down from it; trust the bar's own projection more as real X-of-Y progress
+  // builds up. Without an estimate, the projection alone (as before).
+  const fromBar = frac >= 0.05 ? (elapsed * (1 - frac)) / frac : null;
+  let projection: number;
+  if (estimate) {
+    const fromPlan = estimate - elapsed;
+    if (fromPlan < -0.25 * estimate) return "Still working. This is taking longer than expected.";
+    const w = exact && fromBar !== null ? Math.min(0.8, frac) : 0;
+    projection = Math.max(20, (1 - w) * Math.max(0, fromPlan) + w * (fromBar ?? 0));
+  } else {
+    projection = fromBar!;
+  }
   // fall freely; rise no faster than the clock, so the estimate never jumps upward sharply
   const secs = prev ? Math.min(projection, prev.secs + (elapsed - prev.at)) : projection;
   floor.current = { vid, secs, at: elapsed, maxFrac, movedAt };
@@ -95,7 +109,7 @@ function timeLeft(frac: number, exact: boolean, elapsed: number | null | undefin
 
 export default function VerifyStep({ tenantId, report, version, onContinue }: { tenantId: string; report: Report; version: VersionDetail; onContinue: () => void }) {
   const me = useMe().data;
-  const { isAdmin } = useTenantRole(me, tenantId);
+  const { canEdit: isAdmin } = useTenantRole(me, tenantId);  // admins and editors
   const qc = useQueryClient();
   const rerun = useMutation({
     mutationFn: () => post(`/api/tenants/${tenantId}/reports/${report.id}/versions/${version.id}/rerun`),
@@ -105,15 +119,21 @@ export default function VerifyStep({ tenantId, report, version, onContinue }: { 
   const processing = version.status === "processing";
   const queue = processing ? version.queue : null;
   // A queued step hasn't started, whatever stage name the version carries.
-  const p = queue?.waiting ? { frac: 0.03, label: "Waiting to start", exact: false } : stageProgress(version.stage, version.status);
+  // the whole run's estimated length: the server's (every viewer), else what the upload pop-ups showed
+  const plan = readBuild(version.id);
+  const estimate = version.estimate_seconds ?? plan?.seconds ?? null;
+  const staged = queue?.waiting ? { frac: 0.03, label: "Waiting to start", exact: false } : stageProgress(version.stage, version.status);
+  // A stage that reports no X-of-Y count moves the bar by time against the estimate, never
+  // jumping to a fixed point (which made it say "a minute left" with minutes still to go).
+  const p = !staged.exact && !queue?.waiting && estimate && version.elapsed_seconds != null && version.status === "processing"
+    ? { ...staged, frac: Math.max(0.03, Math.min(0.95, version.elapsed_seconds / estimate)) } : staged;
   const noWorker = !!queue?.waiting && (queue.stalled || (queue.workers_alive === 0 && queue.waiting_seconds > 30));
   // Time remaining: only once a worker is actually processing (not while queued/stalled). The
   // floor keeps the estimate from jumping back up when a stage runs slower than expected.
   const etaFloor = useRef<EtaFloor | null>(null);
-  const eta = processing && !queue?.waiting && !noWorker ? timeLeft(p.frac, p.exact, version.elapsed_seconds, version.id, etaFloor) : null;
-  // the estimate the upload pop-ups showed, until the live one has enough to go on
-  const plan = readBuild(version.id);
-  const planned = plan?.seconds ? `Estimated: about ${Math.max(1, Math.round(plan.seconds / 60))} min in all` : null;
+  const eta = processing && !queue?.waiting && !noWorker ? timeLeft(p.frac, p.exact, version.elapsed_seconds, version.id, etaFloor, estimate) : null;
+  // the estimate in all, until the live one has enough to go on
+  const planned = estimate ? `Estimated: about ${Math.max(1, Math.round(estimate / 60))} min in all` : null;
   const cons = s?.consensus;
   const consTotal = cons ? Object.values(cons).reduce((a, b) => a + b, 0) : 0;
 
@@ -188,9 +208,11 @@ export default function VerifyStep({ tenantId, report, version, onContinue }: { 
           <div className={`stat-row ${processing ? "is-stale" : ""}`} aria-busy={processing || undefined}>
             <div className="stat"><span className="stat-n">{processing ? "…" : (h?.figures ?? s.figures_checked ?? 0).toLocaleString()}</span><span className="stat-l">figures extracted</span></div>
             <div className="stat"><span className="stat-n ok-text">{processing ? "…" : (h?.passed ?? s.passed ?? 0).toLocaleString()}</span><span className="stat-l">passed every check</span></div>
-            <div className="stat"><span className={`stat-n ${!processing && (h?.need_attention ?? open) ? "error" : ""}`}>{processing ? "…" : (h?.need_attention ?? open)}</span><span className="stat-l">{processing ? "need your attention · updating" : "need your attention"}</span></div>
+            {/* Same counts as the review list below: everything left to decide (flagged figures AND
+                items not about one figure), and every note (figure or not). */}
+            <div className="stat"><span className={`stat-n ${!processing && open ? "error" : ""}`}>{processing ? "…" : open}</span><span className="stat-l">{processing ? "need your attention · updating" : "need your attention"}</span></div>
             <div className="stat" title="Things we noticed that don't stop publishing. You don't need to do anything about them.">
-              <span className="stat-n muted">{processing ? "…" : (h?.notes ?? s.warnings)}</span><span className="stat-l">{h ? "have notes · no action needed" : "notes · no action needed"}</span>
+              <span className="stat-n muted">{processing ? "…" : (h ? h.notes + h.other_notes : s.warnings)}</span><span className="stat-l">{h ? "have notes · no action needed" : "notes · no action needed"}</span>
             </div>
           </div>
 

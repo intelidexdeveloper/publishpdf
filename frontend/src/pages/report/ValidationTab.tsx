@@ -173,7 +173,7 @@ function IssueRows({ groups, label, selectedKey, showResolution, onPick, picked,
 
 export default function ValidationTab({ tenantId, report, version, embedded = false }: { tenantId: string; report: Report; version: VersionDetail; embedded?: boolean }) {
   const me = useMe().data;
-  const { isAdmin } = useTenantRole(me, tenantId);
+  const { canEdit: isAdmin } = useTenantRole(me, tenantId);  // admins and editors
   const qc = useQueryClient();
   const [params, setParams] = useSearchParams();
   const base = `/api/tenants/${tenantId}/reports/${report.id}/versions/${version.id}`;

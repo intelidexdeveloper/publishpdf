@@ -91,7 +91,7 @@ class SettingsIn(BaseModel):
 
 
 @router.put("/settings")
-def put_settings(body: SettingsIn, ctx: Context = Depends(require("theme.manage"))) -> dict:
+def put_settings(body: SettingsIn, ctx: Context = Depends(require("settings.manage"))) -> dict:
     with db.session(ctx) as s:
         st = settings_for(s, ctx)
         before = {"disclaimer": st.disclaimer, "robots_policy": st.robots_policy, "llm_assist_enabled": st.llm_assist_enabled}
@@ -397,7 +397,7 @@ def _store_logo(s, ctx: Context, png: bytes, alt: str | None) -> dict:
 
 @router.post("/theme/logo")
 async def upload_logo(file: UploadFile = File(...), ctx: Context = Depends(require("theme.manage"))) -> dict:
-    data = await file.read(2 * 1024 * 1024)
+    data = await file.read(analyze.LOGO_MAX_BYTES + 1)   # one byte over, so too big is told as too big
     try:
         png, _ = analyze.validate_logo(data)
     except analyze.FetchError as e:
@@ -729,23 +729,35 @@ def put_analytics(body: AnalyticsIn, ctx: Context = Depends(require("analytics.m
 
 @router.get("/analytics/stats")
 def analytics_stats(days: int = 30, ctx: Context = Depends(require("report.view"))) -> dict:
+    """Visits to the workspace's published site. Views: pages people opened (each reload counts).
+    Visitors: different people, each counted once a day (app.public.visitor_id: a person who comes
+    back on another day counts again). Visits logged before visitor codes have none and are only views."""
     days = max(1, min(days, 365))
     since = datetime.now(timezone.utc) - timedelta(days=days)
     # Image, font… requests logged before app.public stopped logging them are not visits either.
     from app.public import ASSET_PATH_RE
     counted = (EdgeHit.at >= since, EdgeHit.status < 400, ~EdgeHit.path.regexp_match(ASSET_PATH_RE, flags="i"))
+    human = (*counted, EdgeHit.agent_class == "human")
+    # (the day is part of the code, so distinct codes over a period = the sum of each day's visitors)
+    visitors = func.count(func.distinct(EdgeHit.visitor))
     with db.session(ctx) as s:
         rows = s.execute(select(EdgeHit.report_id, EdgeHit.agent_class, func.count())
                          .where(*counted)
                          .group_by(EdgeHit.report_id, EdgeHit.agent_class)).all()
+        report_visitors = dict(s.execute(select(EdgeHit.report_id, visitors).where(*human)
+                                         .group_by(EdgeHit.report_id)).all())
         daily = s.execute(select(func.date_trunc("day", EdgeHit.at).label("d"), EdgeHit.agent_class, func.count())
                           .where(*counted)
                           .group_by("d", EdgeHit.agent_class).order_by("d")).all()
+        daily_visitors = {d.date().isoformat(): n for d, n in s.execute(
+            select(func.date_trunc("day", EdgeHit.at).label("d"), visitors).where(*human).group_by("d")).all()}
+        total_visitors = s.scalar(select(visitors).where(*human)) or 0
+        first_coded = s.scalar(select(func.min(EdgeHit.at)).where(EdgeHit.visitor.is_not(None)))
         reports = {str(r.id): r for r in s.scalars(select(Report)).all()}
     per: dict[str, dict] = {}
     for rid, cls, n in rows:
         key = str(rid) if rid else "site"
-        e = per.setdefault(key, {"report_id": key, "views": 0, "crawlers": {}})
+        e = per.setdefault(key, {"report_id": key, "views": 0, "visitors": report_visitors.get(rid, 0), "crawlers": {}})
         if cls == "human":
             e["views"] += n
         else:
@@ -757,9 +769,15 @@ def analytics_stats(days: int = 30, ctx: Context = Depends(require("report.view"
     series: dict[str, dict] = {}
     for d, cls, n in daily:
         day = d.date().isoformat()
-        e = series.setdefault(day, {"day": day, "views": 0, "crawler_visits": 0})
+        e = series.setdefault(day, {"day": day, "views": 0, "visitors": daily_visitors.get(day, 0), "crawler_visits": 0})
         e["views" if cls == "human" else "crawler_visits"] += n
-    return {"days": days, "reports": sorted(per.values(), key=lambda e: -e["views"]), "daily": list(series.values())}
+    return {"days": days,
+            "totals": {"visitors": total_visitors, "views": sum(e["views"] for e in per.values()),
+                       "crawler_visits": sum(sum(e["crawlers"].values()) for e in per.values())},
+            # Visitors are counted from this day on (None: not yet); earlier visits are only views.
+            "visitors_since": first_coded.date().isoformat() if first_coded else None,
+            "reports": sorted(per.values(), key=lambda e: (-e["visitors"], -e["views"])),
+            "daily": list(series.values())}
 
 
 # ------------------------------------------------------------------ custom domain

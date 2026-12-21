@@ -141,7 +141,7 @@ def test_a_wide_table_uses_the_visual_width_and_scrolls_in_its_own_box_with_its_
 def test_nothing_floats_over_content_a_many_column_table_fits_and_the_top_button_keeps_clear():
     # a table of nine columns or more has tighter cell sides, so a fifteen-column summary fits the
     # 1040px column instead of running on, scrolled out of view, under the back-to-top button
-    assert re.search(r"\.table-wrap table:has\(tr>:nth-child\(9\)\) :is\(th,td\)\{padding-left:6px;padding-right:6px\}", CSS)
+    assert re.search(r"\.table-wrap table:has\(tr>:nth-child\(9\)\) :is\(th,td\)\{padding-left:8px;padding-right:8px\}", CSS)
     # a column's name keeps its printed lines and wraps; it never widens its column to one long line
     assert "white-space:pre-line" in re.search(r"(?<![\w.-])thead th\{[^}]*\}", site.BASE_CSS).group(0)
     # on a phone there is no gutter for the button: it is not fixed over the content there
@@ -162,7 +162,8 @@ def test_a_table_is_shown_whole_every_row_and_up_to_eight_columns_without_sidewa
     # column names as printed, not spaced capitals that widen every column
     assert _last(".table-wrap thead th", "text-transform") == "none" and _last(".table-wrap thead th", "letter-spacing") == "0"
     # the more columns, the tighter the cells and the smaller the type, step by step (a row of 6, 8, 9, 11 cells)
-    steps = [(6, None, "10px"), (8, ".88em", "8px"), (9, ".84em", "6px"), (11, ".8em", None)]
+    # (never closer than 8px a side: tighter, the columns ran together)
+    steps = [(6, None, "14px"), (8, ".88em", "12px"), (9, ".84em", "8px"), (11, ".8em", None)]
     for n, size, pad in steps:
         sel = f".table-wrap table:has(tr>:nth-child({n}))"
         if size:

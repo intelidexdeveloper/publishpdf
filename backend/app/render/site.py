@@ -33,9 +33,9 @@ ORIGIN_PLACEHOLDER = "__PPDF_ORIGIN__"
 TEMPLATES = Path(__file__).parent / "templates"
 
 REPORT_TYPE_SLUG = {"quarterly_results": "results", "investor_presentation": "investor-presentation",
-                    "annual_report": "annual-report", "other": "report"}
+                    "annual_report": "annual-report", "other": "report", "general": "document"}
 REPORT_TYPE_LABEL = {"quarterly_results": "results", "investor_presentation": "investor presentation",
-                     "annual_report": "annual report", "other": "report"}
+                     "annual_report": "annual report", "other": "report", "general": "document"}
 # in a title the report's kind is a name, capitalised as the document's own titles are ("Q2 FY27 Results")
 REPORT_TYPE_TITLE = {k: " ".join(w[:1].upper() + w[1:] for w in v.split()) for k, v in REPORT_TYPE_LABEL.items()}
 SECTION_TYPE_LABEL = {"highlights": "Highlights", "profit_and_loss": "Profit and loss",
@@ -224,11 +224,11 @@ tbody tr:hover{background:var(--c-primary-soft)}
    set as printed, not in spaced capitals that widen every column; the names column may wrap.
    Narrower than that, the table scrolls in its box with the names in view. */
 .table-wrap thead th{text-transform:none;letter-spacing:0}
-.table-wrap table:has(tr>:nth-child(6)) :is(th,td){padding-left:10px;padding-right:10px}
+.table-wrap table:has(tr>:nth-child(6)) :is(th,td){padding-left:14px;padding-right:14px}
 .table-wrap table:has(tr>:nth-child(8)){font-size:.88em}
-.table-wrap table:has(tr>:nth-child(8)) :is(th,td){padding-left:8px;padding-right:8px}
+.table-wrap table:has(tr>:nth-child(8)) :is(th,td){padding-left:12px;padding-right:12px}
 .table-wrap table:has(tr>:nth-child(9)){font-size:.84em}
-.table-wrap table:has(tr>:nth-child(9)) :is(th,td){padding-left:6px;padding-right:6px}
+.table-wrap table:has(tr>:nth-child(9)) :is(th,td){padding-left:8px;padding-right:8px}
 .table-wrap table:has(tr>:nth-child(9)) tbody th{min-width:7em}
 .table-wrap table:has(tr>:nth-child(11)){font-size:.8em}
 /* a list of names and their descriptions laid out as a table: the descriptions are text, read
@@ -248,7 +248,7 @@ data.neg{color:var(--c-negative)}
 .site-footer{margin-top:5em;background:var(--c-surface);border-top:1px solid var(--c-border);padding:40px 0 48px;font-size:.94em}
 .site-footer .official{font-weight:700;font-size:1.02em}
 .downloads a{font-weight:600}
-@media (max-width:640px){.wrap{padding:0 16px}body{font-size:calc(var(--base-size) - 1px)}th,td{padding:8px 10px}.site-header nav a:not(.nav-cta){display:none}}
+@media (max-width:640px){.wrap{padding:0 16px}body{font-size:calc(var(--base-size) - 1px)}th,td{padding:8px 12px}.site-header nav a:not(.nav-cta){display:none}}
 @media print{.site-header,.skip{display:none}}
 /* ---- document layout ("same as the PDF") ---- */
 .layout-document{background:color-mix(in srgb,var(--c-primary) 5%,var(--c-surface))}

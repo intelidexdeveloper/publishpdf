@@ -25,7 +25,7 @@
         <p class="landing-lede fine">A short overview of this {{ report_type_label }}, taken unchanged from the report.</p>
         <p class="web-actions">
           <a class="btn btn-primary" href="{{ report_href }}">Read the full report <span class="arr" aria-hidden="true">→</span></a>
-          <a class="btn" href="{{ pdf_href }}">Download the PDF</a>
+          <a class="btn" href="{{ pdf_href }}" download>Download the PDF</a>
         </p>
       </div>
       {%- if cover %}{{ designed_page(cover, 'web-cover') }}{% endif %}

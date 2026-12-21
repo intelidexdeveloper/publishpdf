@@ -46,7 +46,7 @@ from app.tenancy import Context
 
 log = logging.getLogger(__name__)
 
-REPORT_TYPES = ("quarterly_results", "investor_presentation", "annual_report", "other")
+REPORT_TYPES = ("quarterly_results", "investor_presentation", "annual_report", "other", "general")
 PERIODS = ("q1", "q2", "q3", "q4", "h1", "h2", "9m", "fy")
 
 
@@ -473,6 +473,26 @@ def logo_src(theme: dict) -> str | None:
 # ------------------------------------------------------------------ upload
 
 
+NO_CURRENCY = "XXX"   # ISO 4217 "no currency": a general (non-financial) document
+
+
+def _currency_and_unit(cur: str, unit: str) -> tuple[str, str]:
+    if len(cur) != 3 or not cur.isalpha():
+        raise ReportError("Currency must be a 3-letter code like INR or USD.", field="currency")
+    if cur not in ISO_CURRENCIES:
+        raise ReportError(f"{cur} isn't a currency code. Use one like INR, USD or EUR.", field="currency")
+    if not unit:
+        raise ReportError("Enter the reporting unit, e.g. ₹ crore.", field="reporting_unit")
+    parsed = parse_reporting_unit(unit)
+    if parsed is None:
+        raise ReportError("Enter the reporting unit as a currency and a scale, e.g. ₹ crore, ₹ lakh or USD million.",
+                          field="reporting_unit")
+    if parsed[1] and parsed[1] != cur:
+        raise ReportError(f"The reporting unit is in {parsed[1]}, but the currency is {cur}. Make them match.",
+                          field="reporting_unit")
+    return cur, unit
+
+
 def validate_metadata(meta: dict[str, Any]) -> dict[str, Any]:
     out = {}
     out["company_name"] = str(meta.get("company_name", "")).strip()[:200]
@@ -491,22 +511,12 @@ def validate_metadata(meta: dict[str, Any]) -> dict[str, Any]:
         raise ReportError("Choose the quarter or period.")
     out["period"] = period
     cur = str(meta.get("currency", "")).upper().strip()
-    if len(cur) != 3 or not cur.isalpha():
-        raise ReportError("Currency must be a 3-letter code like INR or USD.", field="currency")
-    if cur not in ISO_CURRENCIES:
-        raise ReportError(f"{cur} isn't a currency code. Use one like INR, USD or EUR.", field="currency")
-    out["currency"] = cur
     unit = str(meta.get("reporting_unit", "")).strip()[:40]
-    if not unit:
-        raise ReportError("Enter the reporting unit, e.g. ₹ crore.", field="reporting_unit")
-    parsed = parse_reporting_unit(unit)
-    if parsed is None:
-        raise ReportError("Enter the reporting unit as a currency and a scale, e.g. ₹ crore, ₹ lakh or USD million.",
-                          field="reporting_unit")
-    if parsed[1] and parsed[1] != cur:
-        raise ReportError(f"The reporting unit is in {parsed[1]}, but the currency is {cur}. Make them match.",
-                          field="reporting_unit")
-    out["reporting_unit"] = unit
+    if out["report_type"] == "general" and not cur and not unit:
+        # A non-financial document needs no currency or unit: 'XXX' is ISO 4217's "no currency".
+        out["currency"], out["reporting_unit"] = NO_CURRENCY, ""
+    else:
+        out["currency"], out["reporting_unit"] = _currency_and_unit(cur, unit)
     for k in ("period_start", "period_end"):
         v = meta.get(k)
         if v:
@@ -1180,6 +1190,9 @@ def new_draft_from(s: Session, ctx: Context, v: ReportVersion, *, design_only: b
     `design_only`: it is made for a new design, so its checks can start from `v`'s findings."""
     if not v.schema_json:
         raise ReportError("This version has no schema to copy.", 409)
+    # One new version number at a time per report: two copies made at once (a double click)
+    # would otherwise both take max+1 and the second would fail on the unique version number.
+    s.execute(select(Report.id).where(Report.id == v.report_id).with_for_update())
     no = (s.scalar(select(func.max(ReportVersion.version_no)).where(ReportVersion.report_id == v.report_id)) or 0) + 1
     schema = deepcopy(v.schema_json)
     schema["metadata"]["version"] = no

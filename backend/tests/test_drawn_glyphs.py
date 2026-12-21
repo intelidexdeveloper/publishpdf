@@ -96,11 +96,21 @@ def test_another_face_and_another_sign_are_read_the_same_way():
     assert [w.text for w in text_layer_words(doc[0])[0]][:2] == ["Dividend", "¥120"]
 
 
-def test_a_sign_drawn_too_differently_to_be_sure_of_stays_as_the_text_layer_says():
-    # Libre Bodoni's rupee looks more like a "T" than like the site face's rupee: no evidence, no change
+def test_a_sign_drawn_too_differently_to_compare_is_still_a_rupee_right_before_a_number():
+    # Libre Bodoni's rupee looks more like a "T" than like the site face's rupee, so its glyph is no
+    # evidence; but a backtick set right before an amount is a rupee font's ₹ all the same
     font = _sign_on_key("₹", "`", FONTS / "LibreBodoni.ttf")
     doc = _pdf("Revenue in Crores `1,234 and more words here", font)
-    assert "`1,234" in [w.text for w in text_layer_words(doc[0])[0]]
+    assert "₹1,234" in [w.text for w in text_layer_words(doc[0])[0]]
+
+
+def test_a_backtick_before_an_amount_in_any_font_is_read_as_the_rupee():
+    # "`7.50" (a rupee font whose name doesn't say so): read as "`" the amount was lost
+    words = [w.text for w in text_layer_words(_pdf("Price per share `7.50 and ` 1,234")[0])[0]]
+    assert "₹7.50" in words and "`7.50" not in words
+    # a backtick not before a number is left as it is
+    words = [w.text for w in text_layer_words(_pdf("(` in Crores) quoted `text` here")[0])[0]]
+    assert "(`" in words
 
 
 def test_an_ordinary_font_keeps_its_characters():

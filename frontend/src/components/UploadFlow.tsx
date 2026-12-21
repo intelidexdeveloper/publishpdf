@@ -22,7 +22,11 @@ interface Inspected {
   trial?: TrialState | null;
   /** How long the whole build takes, in each look (backend/app/estimates.py). */
   estimates?: Record<"web" | "exact", { seconds: number; minutes: number; label: string }>;
+  /** About how much of the allowance it will use: what similar PDFs really used (backend/app/estimates.py). */
+  credit_estimate?: CreditEstimate;
 }
+
+export interface CreditEstimate { low: number; high: number; pages_low: number; pages_high: number; label: string; basis: "history" | "typical" }
 
 export function Dropzone({ tenantId, compact = false }: { tenantId: string; compact?: boolean }) {
   const [over, setOver] = useState(false);
@@ -198,10 +202,12 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
   }
 
   const estimate: Estimate | undefined = data.estimates?.[edition];
-  const curError = currencyError(currency);
-  const unitErr = unitError(unit, currency);
+  // A general (non-financial) document may leave currency and unit empty (backend/app/reports.py).
+  const moneyOptional = type === "general" && !currency.trim() && !unit.trim();
+  const curError = moneyOptional ? null : currencyError(currency);
+  const unitErr = moneyOptional ? null : unitError(unit, currency);
   const detailsOk = !!company.trim() && !!type && !!fy.trim() && !fyCheck?.error && (type === "annual_report" || !!period)
-    && !!currency.trim() && !curError && !!unit.trim() && !unitErr;
+    && (moneyOptional || (!!currency.trim() && !curError && !!unit.trim() && !unitErr));
   const designOk = design !== "website" || !!siteTheme;
   const canNext = at === 0 ? detailsOk : at === 2 ? designOk : true;
 
@@ -244,6 +250,8 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
   const conf = (d.confidence ?? {}) as Record<string, string>;
   // Only a value we're sure of is labelled "detected". A guess (a short name without its
   // legal suffix, a year read from the cover date) is filled in without a label.
+  // a required field's label ends in a red * (a general document's currency and unit are optional)
+  const Req = () => <span className="req" aria-hidden="true">*</span>;
   const Tag = ({ k }: { k: string }) => (found(k) && conf[k] !== "low" && conf[k] !== "medium"
     ? <span className="detected"><IconCheck size={12} /> detected</span>
     : null);
@@ -291,24 +299,26 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
                 `The free trial converts the first ${trial.pages} pages of each PDF. This one has ${data.page_count} pages: choose a plan to convert all of them.`)}>See plans</button>
             </div>
           )}
+          <p className="muted small" style={{ margin: "0 0 8px" }}><span className="req" aria-hidden="true">*</span> Required.
+            {type === "general" ? " A general document doesn't need a currency or unit, and we skip the money checks for it." : " Not a financial report? Choose General document as the report type."}</p>
           <div className="form-grid">
-            <label className="field span2"><span className="label">Company <Tag k="company_name" /></span><input required value={company} placeholder="Company or organisation, as printed on the PDF" onChange={(e) => setCompany(e.target.value)} />
+            <label className="field span2"><span className="label">Company <Req /> <Tag k="company_name" /></span><input required value={company} placeholder="Company or organisation, as printed on the PDF" onChange={(e) => setCompany(e.target.value)} />
               {!company && <span className="hint">We couldn't find the company name in this PDF. Please type it.</span>}</label>
-            <label className="field"><span className="label">Report type <Tag k="report_type" /></span>
+            <label className="field"><span className="label">Report type <Req /> <Tag k="report_type" /></span>
               <select required value={type} onChange={(e) => setType(e.target.value as ReportType)}><option value="" disabled hidden />{Object.entries(REPORT_TYPE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-            <label className="field"><span className="label">Fiscal year (year it ends) <Tag k="fiscal_year" /></span>
+            <label className="field"><span className="label">Fiscal year (year it ends) <Req /> <Tag k="fiscal_year" /></span>
               <input value={fy} placeholder="e.g. 2026 or FY2025-26" aria-invalid={!!fyCheck?.error || undefined}
                 aria-describedby="fy-note" onChange={(e) => setFy(e.target.value)} />
               {fyCheck?.error ? <span className="error small" id="fy-note" role="alert">{fyCheck.error}</span>
                 : fyCheck?.shown ? <span className="hint" id="fy-note">Shown as {fyCheck.shown}</span> : null}</label>
-            <label className="field"><span className="label">Period <Tag k="period" /></span>
+            <label className="field"><span className="label">Period <Req /> <Tag k="period" /></span>
               <select required value={type === "annual_report" ? "fy" : period} disabled={type === "annual_report"} onChange={(e) => setPeriod(e.target.value)}><option value="" disabled hidden />{PERIOD_OPTIONS.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-            <label className="field"><span className="label">Currency <Tag k="currency" /></span>
-              <input required maxLength={3} value={currency} placeholder="e.g. INR" aria-invalid={!!curError || undefined} aria-describedby="currency-note"
+            <label className="field"><span className="label">Currency {type === "general" ? <span className="muted">(optional)</span> : <Req />} <Tag k="currency" /></span>
+              <input required={type !== "general"} maxLength={3} value={currency} placeholder="e.g. INR" aria-invalid={!!curError || undefined} aria-describedby="currency-note"
                 onChange={(e) => setCurrency(e.target.value.toUpperCase().replace(/[^A-Z]/g, ""))} />
               {curError && <span className="error small" id="currency-note" role="alert">{curError}</span>}</label>
-            <label className="field span2"><span className="label">Reporting unit <Tag k="reporting_unit" /></span>
-              <input required value={unit} list="unit-options" placeholder="e.g. ₹ crore" aria-invalid={!!unitErr || undefined} aria-describedby="unit-note"
+            <label className="field span2"><span className="label">Reporting unit {type === "general" ? <span className="muted">(optional)</span> : <Req />} <Tag k="reporting_unit" /></span>
+              <input required={type !== "general"} value={unit} list="unit-options" placeholder="e.g. ₹ crore" aria-invalid={!!unitErr || undefined} aria-describedby="unit-note"
                 onChange={(e) => setUnit(e.target.value)} />
               <datalist id="unit-options">{unitSuggestions(currency).map((u) => <option key={u} value={u} />)}</datalist>
               {unitErr ? <span className="error small" id="unit-note" role="alert">{unitErr}</span>
@@ -335,12 +345,13 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
                   <input type="radio" name="edition" value={o.key} checked={edition === o.key} onChange={() => setEdition(o.key)} />
                   <span className="bo-head"><span className="bo-radio" aria-hidden /><span className="bo-title">{o.title}</span></span>
                   <span className="bo-summary">{o.description}</span>
-                  {data.estimates?.[o.key] && <span className="bo-best">Takes {data.estimates[o.key].label.toLowerCase()}</span>}
+                  {data.estimates?.[o.key] && <span className="bo-best">Takes {data.estimates[o.key].label.toLowerCase()}
+                    {data.credit_estimate ? ` · uses ${data.credit_estimate.label.toLowerCase()}` : ""}</span>}
                 </label>
               ))}
             </div>
           </fieldset>
-          {bo && <BuildModePicker data={bo} value={mode} onChange={setMode} />}
+          {bo && <BuildModePicker data={bo} value={mode} onChange={setMode} usage={data.credit_estimate} />}
           {bo && edition === "web" && <LandingOption data={bo} value={landing} onChange={setLanding} />}
         </>}
         {at === 2 && (
@@ -375,10 +386,22 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
         )}
         {at === 3 && (
           <div className="stack">
-            <div className="ready-time">
-              <span className="muted small">Estimated time</span>
-              <strong>{estimate?.label ?? "A few minutes"}</strong>
-              <span className="muted small">We read every page, build your {edition === "exact" ? "exact copy" : "web page"} and check every figure.</span>
+            <div className="ready-row">
+              <div className="ready-time">
+                <span className="muted small">Estimated time</span>
+                <strong>{estimate?.label ?? "A few minutes"}</strong>
+                <span className="muted small">We read every page, build your {edition === "exact" ? "exact copy" : "web page"} and check every figure.</span>
+              </div>
+              {data.credit_estimate && (
+                <div className="ready-time">
+                  <span className="muted small">Pages it will use</span>
+                  <strong>{data.credit_estimate.label}</strong>
+                  <span className="muted small">
+                    {data.credit_estimate.basis === "history" ? "Based on what your recent PDFs really used. " : "A typical PDF this long. "}
+                    Pages full of text and tables use more than light ones; you're only charged for what it really uses.
+                  </span>
+                </div>
+              )}
             </div>
             <dl className="ready-summary">
               <dt>PDF</dt><dd>{company} · {type ? REPORT_TYPE_LABEL[type as ReportType] : ""} · {fyCheck?.shown ?? fy}</dd>

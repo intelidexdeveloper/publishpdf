@@ -8,10 +8,11 @@ import PreviewTab, { PublishPanel } from "./PreviewTab";
 import SchemaTab from "./SchemaTab";
 import ValidationTab, { issuesQuery } from "./ValidationTab";
 import VerifyStep from "./VerifyStep";
-import VersionsTab from "./VersionsTab";
+import VersionsTab, { useEditCopy } from "./VersionsTab";
 import ApplyChangesBar from "./ApplyChangesBar";
 import { useBuildDoneNotice } from "./buildNotice";
 import { IconCheck } from "../../components/Icons";
+import { Logo } from "../Theme";
 import { Button, Loading, Spinner } from "../../components/Spinner";
 import WizardFooter from "./WizardFooter";
 import { STEP, STEPS, type StepKey as Step } from "../../steps";
@@ -36,7 +37,7 @@ export default function ReportPage() {
   const location = useLocation();
   const qc = useQueryClient();
   const me = useMe().data;
-  const { isAdmin } = useTenantRole(me, tenantId);
+  const { canEdit: isAdmin } = useTenantRole(me, tenantId);  // admins and editors
   const [deleteError, setDeleteError] = useState<string | null>(null);
   // The report the address names: from the workspace's list when it's loaded, else asked by name.
   const ref = useQuery({
@@ -141,7 +142,7 @@ export default function ReportPage() {
       <div className="page-head">
         <div>
           <h1>{r.period_label} {REPORT_TYPE_LABEL[r.report_type]}</h1>
-          <p className="muted small">{r.company_name} · {r.currency} · {r.reporting_unit}{v?.page_count ? ` · ${v.page_count} pages` : ""}</p>
+          <p className="muted small">{r.company_name}{r.currency !== "XXX" ? ` · ${r.currency}` : ""}{r.reporting_unit ? ` · ${r.reporting_unit}` : ""}{v?.page_count ? ` · ${v.page_count} pages` : ""}</p>
         </div>
         <div className="btn-row">
           {isAdmin && (
@@ -199,6 +200,7 @@ function DesignStep({ tenantId, report, versionId, isAdmin, back, onDone }: { te
   const [err, setErr] = useState<string | null>(null);
   // What the picker currently shows; "dirty" means it differs from the design already applied.
   const [draft, setDraft] = useState<DesignDraft | null>(null);
+  const [logoChanged, setLogoChanged] = useState(false);
   const settings = useQuery({ queryKey: ["settings", tenantId], queryFn: () => api<{ theme: ThemeT }>(`/api/tenants/${tenantId}/settings`) });
   const apply = useMutation({
     mutationFn: async ({ theme }: { theme: ThemeT; mode: string }) => {
@@ -229,18 +231,22 @@ function DesignStep({ tenantId, report, versionId, isAdmin, back, onDone }: { te
       <WizardFooter back={back} next={next} />
     </>
   );
-  const changed = !!draft?.dirty;
+  // a new logo is part of the design too: the page is rebuilt with it when you continue
+  const changed = !!draft?.dirty || logoChanged;
   return (
     <div className="stack">
-      <p className="muted small" style={{ margin: 0 }}>Only colours, fonts and spacing change. The figures, tables and structure stay the same.</p>
+      <p className="muted small" style={{ margin: 0 }}>Only colours, fonts, spacing and your logo change. The figures, tables and structure stay the same.</p>
       {err && <p className="error">{err}</p>}
+      <Logo tenantId={tenantId} has={!!settings.data?.theme.logo} disabled={false}
+        onChange={() => { setLogoChanged(true); qc.invalidateQueries({ queryKey: ["settings", tenantId] }); }} />
       <DesignPicker tenantId={tenantId} reportId={report.id} versionId={versionId}
         keepOwnDesign={!!report.theme_override && report.design_source !== "pdf"} current={current} busy={apply.isPending} hideApply onDraftChange={setDraft}
         applyLabel="Use this design and rebuild the page" onApply={(theme, opts) => apply.mutate({ theme, ...opts })} />
       <WizardFooter back={back}
         hint={changed ? "Your changes are applied when you continue, and the page is rebuilt in the new design." : "Keeping the current design. Change anything above to use a new one."}
         next={changed
-          ? { label: "Apply design & review →", busy: apply.isPending, busyLabel: "Applying the design", onClick: () => draft && apply.mutate({ theme: draft.theme, mode: draft.mode }) }
+          ? { label: "Apply design & review →", busy: apply.isPending, busyLabel: "Applying the design",
+              onClick: () => apply.mutate(draft ? { theme: draft.theme, mode: draft.mode } : { theme: current, mode: "logo" }) }
           : next} />
     </div>
   );
@@ -284,6 +290,8 @@ function PublishStep({ tenantId, report, version, isAdmin, back, onGo }: { tenan
   const settings = useQuery({ queryKey: ["settings", tenantId], queryFn: () => api<{ site_origin: string }>(`/api/tenants/${tenantId}/settings`) });
   const ws = useWorkspaceSlug();
   const [copied, setCopied] = useState(false);
+  const [copyErr, setCopyErr] = useState<string | null>(null);
+  const editCopy = useEditCopy(tenantId, report, setCopyErr);
   const liveUrl = version.is_live && settings.data?.site_origin ? `${settings.data.site_origin}${report.public_path ?? report.path}` : null;
   const overviewUrl = liveUrl && version.has_overview ? `${liveUrl}overview/` : null;
   const copy = async () => {
@@ -303,6 +311,9 @@ function PublishStep({ tenantId, report, version, isAdmin, back, onGo }: { tenan
         <WizardFooter back={back}
           hint={<>Your page is live. <Link to={workspacePath(ws)}>Back to all reports</Link></>}
           extra={<>
+            {isAdmin && version.schema_sha256 && <Button className="secondary" busy={editCopy.isPending} busyLabel="Making a copy to edit"
+              title="Change the design or figures in a copy; the live page stays until you publish it" onClick={() => editCopy.mutate(version.id)}>Edit this page</Button>}
+            {copyErr && <span className="error small" role="alert">{copyErr}</span>}
             {overviewUrl && <a className="button secondary" href={overviewUrl} target="_blank" rel="noreferrer">View overview ↗</a>}
             {liveUrl && <button type="button" className="secondary" onClick={copy} aria-live="polite">{copied ? <><IconCheck size={14} /> Copied</> : "Copy link"}</button>}
           </>}
@@ -313,7 +324,12 @@ function PublishStep({ tenantId, report, version, isAdmin, back, onGo }: { tenan
             : !isAdmin ? "A workspace admin approves and publishes this page."
             : version.status === "processing" || version.open_blocking > 0 || !version.validated_current || !!version.disclaimer_problem
               ? "Publishing unlocks once the items listed above are sorted."
-              : "Last step: tick the review box above, then Approve and publish."} />
+              : "Last step: tick the review box above, then Approve and publish."}
+          next={!version.published_at && isAdmin ? {
+            // the Approve button is in the panel at the top: take people to it, never a dead end
+            label: "Go to Approve & publish ↑",
+            onClick: () => document.getElementById("publish-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }),
+          } : undefined} />
       )}
     </div>
   );

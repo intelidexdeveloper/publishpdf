@@ -1165,6 +1165,11 @@ def detect_metadata(pdf_bytes: bytes, max_pages: int = 6, filename: str | None =
     if unit:
         symbol = {"INR": "₹", "USD": "USD", "EUR": "EUR", "GBP": "GBP"}.get(cur[0] if cur else "", "")
         out["reporting_unit"], out["confidence"]["reporting_unit"] = f"{symbol} {unit[0]}".strip(), unit[1]
+    if "report_type" not in out and not cur and not unit and not re.search(
+            r"revenue|profit|ebitda|balance sheet|cash flow|earnings|dividend|financial", low):
+        # Nothing about it is financial (no currency, no unit, no money words): a general document
+        # (a brochure, a course book), so the money checks don't raise notes it can't use.
+        out["report_type"], out["confidence"]["report_type"] = "general", "medium"
 
     # --- period and fiscal year
     fy, period, conf, written = _period(flat[:max_pages], text, cover_text, _fy_start(wide, cur and cur[0]),

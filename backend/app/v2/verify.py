@@ -37,7 +37,7 @@ from app.extraction.numbers import has_digit
 from app.v2.assemble import block_ids, collapse, norm_title, normalise_pieces, same_value, squash
 
 SKIP_KEYS = ("runs", "marker", "model_runs", "heading")
-REPORT_TYPES = ("quarterly_results", "investor_presentation", "annual_report", "other")
+REPORT_TYPES = ("quarterly_results", "investor_presentation", "annual_report", "other", "general")
 PERIODS = ("q1", "q2", "q3", "q4", "h1", "h2", "9m", "fy")
 MAX_LISTED = 40
 RUNNING_PAGES = 3      # the same title at the same place on this many pages in a row: a running header?

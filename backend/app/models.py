@@ -299,6 +299,8 @@ class EdgeHit(Base):
     report_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     status: Mapped[int] = mapped_column(Integer)
     agent_class: Mapped[str] = mapped_column(Text)
+    # A daily visitor code (app.public.visitor_id), never the IP address. None before migration 0022.
+    visitor: Mapped[str | None] = mapped_column(Text, nullable=True)
     at: Mapped[datetime] = _now()
 
 

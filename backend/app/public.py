@@ -14,11 +14,14 @@ the tenant's GA4 tag/consent banner to HTML, (c) sets headers, and (d) logs visi
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import re
 import time
 from dataclasses import dataclass
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -263,13 +266,34 @@ def is_asset(path: str) -> bool:
     return bool(_ASSET_PATH.search(path))
 
 
-def _log_hit(site: Site, host: str, path: str, report_id: str | None, status: int, ua: str) -> None:
+def client_address(request: Request | None) -> str:
+    """The visitor's IP address: the first address of X-Forwarded-For (set by the edge in front of
+    the site, Caddy or Vercel) when there is one, else the connection's. Only used to tell visitors
+    apart (visitor_id), never stored."""
+    if request is None:
+        return ""
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    return forwarded or (request.client.host if request.client else "")
+
+
+def visitor_id(tenant_id, ip: str, ua: str, day: date | None = None) -> str:
+    """One visitor on one day of one workspace's site, for counting unique visitors without
+    cookies: a hash keyed with APP_SECRET_KEY, so it can't be turned back into the IP address, and
+    with the day in it, so the same person gets a new code every day and can't be followed."""
+    day = day or datetime.now(timezone.utc).date()
+    message = f"{day.isoformat()}|{tenant_id}|{ip}|{ua}".encode()
+    return hmac.new(get_settings().app_secret_key.encode(), message, hashlib.sha256).hexdigest()[:20]
+
+
+def _log_hit(site: Site, host: str, path: str, report_id: str | None, status: int, ua: str,
+             request: Request | None = None) -> None:
     if is_asset(path):
         return
     try:
+        visitor = visitor_id(site.tenant_id, client_address(request), ua) if request is not None else None
         with db.session(worker_context(site.tenant_id)) as s:  # type: ignore[arg-type]
             s.add(EdgeHit(tenant_id=site.tenant_id, host=host[:253], path=path[:500], report_id=report_id,
-                          status=status, agent_class=classify_agent(ua)[:60]))
+                          status=status, agent_class=classify_agent(ua)[:60], visitor=visitor))
     except Exception:  # noqa: BLE001 - logging must never break serving
         log.exception("edge hit logging failed")
 
@@ -423,7 +447,7 @@ def _serve(site: Site, host: str, req_path: str, request: Request, mount: str = 
             # a published report was missing from the manifest: it's back, so serve it now
             return _serve(site, host, req_path, request, mount)
         if manifest is None:
-            _log_hit(site, host, req_path, None, 404, ua)
+            _log_hit(site, host, req_path, None, 404, ua, request)
             return _not_found(headers, "Nothing has been published here yet.", mount)
         return _not_found(headers, "That page doesn't exist.", mount)
     if req_path == "/robots.txt" and hidden:
@@ -432,22 +456,31 @@ def _serve(site: Site, host: str, req_path: str, request: Request, mount: str = 
         # IndexNow's proof that the list of changed pages came from this site
         return PlainTextResponse(search.indexnow_key(site.origin), headers=headers)
     if manifest is None:
-        _log_hit(site, host, req_path, None, 404, ua)
+        _log_hit(site, host, req_path, None, 404, ua, request)
         return _not_found(headers, "Nothing has been published here yet.", mount)
 
     if entry and target != req_path and not localized:
         return RedirectResponse(mount + target + qs, status_code=301, headers=headers)
     if entry is None:
-        _log_hit(site, host, req_path, None, 404, ua)
+        _log_hit(site, host, req_path, None, 404, ua, request)
         return _not_found(headers, "That page doesn't exist.", mount)
     ctx = worker_context(site.tenant_id)  # type: ignore[arg-type]
+    if (entry.get("content_type") or _ctype(entry["key"])) == "application/pdf":
+        # The original PDF goes by a short-lived link straight to storage when the store can sign
+        # one, as the dashboard's preview does: through here, a large PDF hits the host's response
+        # size limit, which is why "Download the PDF" worked for some reports and not others.
+        name = req_path.rstrip("/").split("/")[-2] if req_path.count("/") > 1 else "report"
+        url = storage.direct_download_url(ctx, entry["key"], filename=f"{name or 'report'}.pdf", inline=False)
+        if url:
+            _log_hit(site, host, req_path, entry.get("report_id"), 200, ua, request)
+            return RedirectResponse(url, status_code=302, headers={**headers, "Cache-Control": "no-store"})
     try:
         data = storage.get(ctx, entry["key"])
     except StorageError:
         return _not_found(headers, "That page is temporarily unavailable.", mount)
     key = entry["key"]
     ctype = entry.get("content_type") or _ctype(key)
-    _log_hit(site, host, req_path, entry.get("report_id"), 200, ua)
+    _log_hit(site, host, req_path, entry.get("report_id"), 200, ua, request)
     if ctype.startswith(("text/", "application/json", "application/xml")):
         text = data.decode("utf-8")
         text = (public_urls.sitemap(text, site.origin) if req_path == "/sitemap.xml"

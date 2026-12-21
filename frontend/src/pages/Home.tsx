@@ -25,7 +25,7 @@ function progress(r: Report): ("done" | "bad" | "")[] {
 export default function Home() {
   const tenantId = useTenantId();
   const me = useMe().data;
-  const { isAdmin } = useTenantRole(me, tenantId);
+  const { canEdit: isAdmin } = useTenantRole(me, tenantId);  // admins and editors
   const ws = useWorkspaceSlug();
   const reports = useReports(tenantId);
   const domain = useQuery({

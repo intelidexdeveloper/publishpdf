@@ -97,7 +97,7 @@ export function CreditMeter({ plan, onBuy, onPlans }: { plan: PlanState; onBuy?:
   const out = left <= 0;
   const state = out ? { label: "Used up", cls: "bad" } : pct < 20 ? { label: "Running low", cls: "warn" } : { label: `${pct}% left`, cls: "ok" };
   const back = trial ? `They're for the whole trial, until ${utcDay(trial.ends_at)}.`
-    : lim.resets_at ? `About ${n(lim.limit)} more on ${utcDay(lim.resets_at)} (in ${timeUntil(lim.resets_at)}).` : "";
+    : lim.resets_at ? `Resets to ${n(lim.limit)} pages on ${utcDay(lim.resets_at)} (in ${timeUntil(lim.resets_at)}). Unused pages don't carry over.` : "";
   return (
     <div className={`bp-stat bp-meter${out ? " out" : pct < 20 ? " low" : ""}`}>
       <div className="bp-stat-head">

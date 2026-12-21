@@ -574,6 +574,7 @@ def text_layer_words(page: pymupdf.Page, *, hidden: list | None = None,
 
     # a sign a font draws on another character's key ("`" drawn as "₹"): the words say what is drawn
     used: dict[str, set[str]] = {}
+    rupee_key: set[str] = set()                  # fonts that print "`" right before a number
     across = up = 0                              # characters read across the page as shown, and up or down it
     for block in raw["blocks"]:
         for line in block.get("lines", ()):
@@ -581,12 +582,22 @@ def text_layer_words(page: pymupdf.Page, *, hidden: list | None = None,
             for span in line["spans"]:
                 used.setdefault(span["font"], set()).update(ch["c"] for ch in span["chars"])
                 n += len(span["chars"])
+            flat = [(sp["font"], ch["c"]) for sp in line["spans"] for ch in sp["chars"]]
+            for i, (font, c) in enumerate(flat):
+                if c == "`" and any(d.isdigit() for _, d in flat[i + 1:i + 3]) \
+                        and all(d.isdigit() or d.isspace() for _, d in flat[i + 1:i + 2]):
+                    rupee_key.add(font)
             dx, dy = shown_dir(line)
             if abs(dy) <= 0.1:
                 across += n
             elif abs(dx) < 0.1:
                 up += n
     rereads = glyphs.page_rereads(page, used)
+    # A backtick set right before a number ("`7.50", "` 1,234") is a rupee font's ₹ on the backtick
+    # key even when the font's name doesn't say "rupee" and its glyph can't be compared: no report
+    # prints a real backtick before an amount, and read as "`" the amount was lost (not a number).
+    for font in rupee_key:
+        rereads.setdefault(font, {}).setdefault("`", "₹")
     # characters nobody sees (set in the colour they are printed on, painted over): unseen_origins
     gone = unseen_origins(page) if m is None else frozenset()
     painted = [0]                                # words made so far, in the order the page draws them
