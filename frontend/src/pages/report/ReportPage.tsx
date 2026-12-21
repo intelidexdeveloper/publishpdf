@@ -327,7 +327,7 @@ function PublishStep({ tenantId, report, version, isAdmin, back, onGo }: { tenan
               : "Last step: tick the review box above, then Approve and publish."}
           next={!version.published_at && isAdmin ? {
             // the Approve button is in the panel at the top: take people to it, never a dead end
-            label: "Go to Approve & publish ↑",
+            label: `Go to ${STEP.publish.title} ↑`,
             onClick: () => document.getElementById("publish-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }),
           } : undefined} />
       )}

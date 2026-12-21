@@ -58,7 +58,7 @@ def test_an_admin_can_invite_an_editor_and_the_editor_can_upload(client):
     admin, editor = make_user(), make_user()
     add_member(t, admin, Role.client_admin)
     sign_in(client, admin)
-    r = client.post(f"/api/tenants/{t.id}/members/invites", json={"email": "ed-" + editor.email, "role": "client_editor"})
+    r = client.post(f"/api/tenants/{t.id}/invites", json={"email": "ed-" + editor.email, "role": "client_editor"})
     assert r.status_code in (200, 201), r.text
     assert r.json()["role"] == "client_editor"
     client.cookies.clear()
@@ -82,9 +82,7 @@ def test_the_upload_screen_gets_a_credit_estimate(admin_client):
     client, t, _ = admin_client
     from tests.test_pipeline_e2e import CORPUS
     data = (CORPUS / "acme_q2fy26_results.pdf").read_bytes()
-    r = client.post(f"/api/tenants/{t.id}/reports/upload-designs", files={"file": ("a.pdf", data, "application/pdf")})
-    if r.status_code == 404:                   # (the route's name in this API)
-        pytest.skip("no upload-designs route")
+    r = client.post(f"/api/tenants/{t.id}/reports/inspect", files={"file": ("a.pdf", data, "application/pdf")})
     assert r.status_code == 200, r.text
     est = r.json()["credit_estimate"]
     assert est["low"] <= est["high"] and est["pages_low"] >= 1
