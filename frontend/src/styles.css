@@ -461,10 +461,41 @@ ol.steps { display: flex; gap: 6px; list-style: none; padding: 0; flex-wrap: wra
 ol.steps li { padding: 4px 9px; border-radius: 4px; background: var(--surface); border: 1px solid var(--border); color: var(--muted); font-size: 12px; font-weight: 550; }
 ol.steps li.done { background: var(--ok-bg); color: var(--ok); border-color: #C5E4D6; } ol.steps li.current { background: var(--pp-midnight); color: #fff; border-color: var(--pp-midnight); }
 .provider-steps li { margin: 6px 0; }
-.bars { display: flex; align-items: flex-end; gap: 3px; height: 150px; padding: 8px 0; border-bottom: 1px solid var(--border); }
-.bar { flex: 1; display: flex; flex-direction: column-reverse; height: 100%; min-width: 4px; }
-.b-human { background: var(--accent); display: block; border-radius: 3px 3px 0 0; } .b-bot { background: #f59e0b; display: block; }
-.legend .b-human, .legend .b-bot { display: inline-block; }
+/* analytics: visits to the report site (people in the accent, crawlers in the second series colour) */
+.visits { --crawler: #f47230; }
+:root[data-theme="dark"] .visits { --crawler: #e76624; }
+.visits-tools { display: flex; align-items: center; gap: 10px; }
+.metric-tiles.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.metric-tiles .tile-n { font-size: 1.6rem; font-weight: 600; letter-spacing: -.02em; line-height: 1.2; }
+@media (max-width: 640px) { .metric-tiles.three { grid-template-columns: 1fr; } .metric-tiles .tile-n { font-size: 1.3rem; } }
+.visit-chart .vc-bar { fill: var(--accent); } .visit-chart .vc-bar.crawler { fill: var(--crawler); }
+.visit-chart .grid { stroke-dasharray: none; }
+.visit-chart .vc-uncounted rect { fill: var(--surface-2); opacity: .7; }
+.visit-chart .vc-uncounted text { font-size: 11.5px; }
+.chart-tip .tip-row { grid-template-columns: 10px minmax(0, 1fr) auto; margin-top: 3px; opacity: .75; }
+.chart-tip .tip-row.on { opacity: 1; font-weight: 600; }
+.chart-tip .tip-row i { width: 10px; height: 2px; border-radius: 1px; background: var(--accent); }
+.chart-tip .tip-row i.crawler { background: var(--crawler); }
+.chart-tip .tip-day { margin-bottom: 4px; }
+.visits-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 22px 32px; margin-top: 22px; }
+.visits-grid h3 { margin: 0 0 10px; }
+table.report-visits { table-layout: fixed; }
+table.report-visits th.num, table.report-visits td.num { text-align: right; width: 104px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+table.report-visits td { padding-top: 10px; padding-bottom: 10px; }
+.rv-name { display: block; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sl-bar { display: block; height: 4px; margin-top: 6px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.sl-bar > span { display: block; height: 100%; border-radius: 999px; background: var(--accent); min-width: 2px; }
+.sl-bar.crawler > span { background: var(--crawler); }
+.share-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.share-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; align-items: center; font-size: 13.5px; }
+.share-list .sl-bar { grid-column: 1 / -1; }
+.sl-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sl-n { font-variant-numeric: tabular-nums; font-weight: 600; }
+.bot-kind { margin-left: 8px; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); font-size: 11px; font-weight: 550; vertical-align: 1px; }
+.visits-note { margin: 18px 0 0; padding-top: 12px; border-top: 1px solid var(--border); }
+.visits-empty { padding: 28px 0 12px; text-align: center; }
+.visits-empty p { margin: 0 0 4px; }
+.visits .is-stale { opacity: .5; transition: opacity .15s; }
 
 /* bulk review — segmented control is defined with the other controls */
 .review-bar { position: sticky; top: 0; z-index: 3; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }

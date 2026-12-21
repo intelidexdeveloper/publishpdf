@@ -99,6 +99,18 @@
         "dev"
       ],
       "port": 5050
+    },
+    {
+      "name": "api-local-db",
+      "runtimeExecutable": "/private/tmp/claude-501/s/846465607089/scratchpad/local-api.sh",
+      "runtimeArgs": [],
+      "port": 8010
+    },
+    {
+      "name": "web-local-db",
+      "runtimeExecutable": "/private/tmp/claude-501/s/846465607089/scratchpad/local-web.sh",
+      "runtimeArgs": [],
+      "port": 5190
     }
   ]
 }
