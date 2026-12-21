@@ -36,8 +36,11 @@ import { LEGAL_PAGES } from "./legal";
 import { PUBLIC_HOME, workspacePath } from "./paths";
 import { NotFound, OldAddress, WorkspaceGate } from "./workspace";
 
-export function useMe() {
+/** Who is signed in. `onlyIfKnown`: on the public pages, ask the server only when this browser
+ *  has been signed in before; a first-time visitor (an ad click) then costs the API nothing. */
+export function useMe({ onlyIfKnown = false }: { onlyIfKnown?: boolean } = {}) {
   return useQuery({
+    enabled: !onlyIfKnown || cachedMe() !== undefined,
     queryKey: ["me"],
     queryFn: async () => {
       try {

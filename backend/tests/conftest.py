@@ -115,6 +115,17 @@ def old_reader(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_per_address_signup_limits(monkeypatch):
+    """Every test request comes from the same address and the test database isn't emptied
+    between tests, so the per-address sign-up limits are off unless a test turns them on
+    (tests/test_launch_readiness.py)."""
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "signups_per_ip_per_day", 0)
+    monkeypatch.setattr(get_settings(), "codes_per_ip_per_hour", 0)
+
+
+@pytest.fixture(autouse=True)
 def _never_the_real_razorpay(monkeypatch):
     """No test reaches Razorpay itself: a call to razorpay.com that the test's own stand-in
     didn't take over fails the test instead of going out."""

@@ -11,6 +11,7 @@ from app.api.deps import auth_state, client_ip, full_auth, partial_auth
 from app.config import get_settings
 from app.models import Membership, Tenant
 from app.security import auth
+from app.security.signup_guard import SignupRefused
 from app.security.auth import AuthError, AuthState, resolve_session
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -56,12 +57,15 @@ class SignupIn(BaseModel):
     signup_token: str
     name: str
     company: str
+    human_token: str | None = None          # Cloudflare Turnstile, when it is on
 
 
 @router.post("/code", status_code=202)
 def request_code(body: CodeRequestIn, request: Request) -> dict:
     try:
         dev_code = auth.request_email_code(body.email, client_ip(request))
+    except SignupRefused as e:
+        raise HTTPException(429 if "Too many" in str(e) else 400, str(e)) from e
     except AuthError as e:
         raise HTTPException(429, str(e)) from e
     out: dict = {"message": f"We sent a 6-digit code to {body.email}."}
@@ -98,7 +102,9 @@ def demo_login(request: Request, response: Response) -> dict:
 def signup(body: SignupIn, request: Request, response: Response) -> dict:
     try:
         token = auth.complete_signup(body.signup_token, body.name, body.company, client_ip(request),
-                                     request.headers.get("user-agent"))
+                                     request.headers.get("user-agent"), body.human_token)
+    except SignupRefused as e:
+        raise HTTPException(429 if "Too many" in str(e) else 400, str(e)) from e
     except AuthError as e:
         raise HTTPException(400, str(e)) from e
     _set_session_cookie(response, token)

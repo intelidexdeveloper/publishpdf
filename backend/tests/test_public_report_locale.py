@@ -208,3 +208,12 @@ def test_report_pictures_are_served_as_images():
     from app.render.site import content_type
     for name in ("photo.jpg", "photo.jpeg", "chart.png", "cover.webp"):
         assert content_type("assets/images/" + name).startswith("image/"), name
+
+
+def test_the_cdn_may_keep_a_pages_files_but_never_the_page_itself(published):
+    # A page must reach the server on every view to be counted; its pictures needn't.
+    client = TestClient(public.app)
+    page = client.get(public_urls.report_path(CHAPTER))
+    assert page.status_code == 200 and "cdn-cache-control" not in page.headers
+    pic = client.get(public_urls.report_path(BASE) + "images/chart.png")
+    assert pic.status_code == 200 and "max-age=300" in pic.headers["cdn-cache-control"]

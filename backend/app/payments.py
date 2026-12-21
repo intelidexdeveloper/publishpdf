@@ -201,7 +201,23 @@ def ensure_customer(tid: uuid.UUID, *, name: str | None, email: str | None) -> s
         prof = s.execute(text("SELECT email, name, razorpay_customer_id AS cid FROM billing_profiles WHERE tenant_id = :t"),
                          {"t": tid}).first()
     if prof and prof.cid:
-        return prof.cid
+        # A customer saved while the platform used test keys doesn't exist for the live keys (nor
+        # one saved under live keys for test keys): Checkout then refuses every payment with a 400
+        # ("The id provided does not exist"), for that workspace only. Check it, and make a new one
+        # in the current mode when Razorpay doesn't know it.
+        try:
+            got = _razorpay("get", f"/customers/{prof.cid}")
+        except PaymentError as e:
+            if e.upstream not in (400, 404):
+                return None                     # Razorpay unreachable: pay without a customer this time
+            log.warning("This workspace's saved Razorpay customer isn't in the current key mode: making a new one")
+            with db.session(system_context()) as s:
+                s.execute(text("UPDATE billing_profiles SET razorpay_customer_id = NULL "
+                               "WHERE tenant_id = :t AND razorpay_customer_id = :c"), {"t": tid, "c": prof.cid})
+        else:
+            if str(got.get("id") or "") == prof.cid:
+                return prof.cid
+            return None
     req: dict[str, Any] = {"fail_existing": "0", "notes": {**PRODUCT_NOTE, "workspace": str(tid)}}
     if cust_name := _customer_name((prof.name if prof else None) or name):
         req["name"] = cust_name

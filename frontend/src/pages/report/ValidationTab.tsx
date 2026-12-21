@@ -200,7 +200,7 @@ export default function ValidationTab({ tenantId, report, version, embedded = fa
   // The API filters the list and works out each filter's options from the same rows.
   const q = useQuery({
     ...issuesQuery(tenantId, report.id, version, filters),
-    refetchInterval: processing ? 2500 : false,
+    refetchInterval: processing ? 5000 : false,
     placeholderData: keepPreviousData,
   });
   const issues = useMemo(() => (q.data?.issues ?? []).filter((i) => !(i.status === "open" && decided.has(i.id))), [q.data, decided]);

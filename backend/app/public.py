@@ -383,6 +383,12 @@ def _serve(site: Site, host: str, req_path: str, request: Request, mount: str = 
     hidden = site.preview and not site.searchable
     if site.preview:
         headers["Cache-Control"] = "no-cache"          # reviewers must always see the latest publish
+    # The CDN in front (Vercel, for the platform's own addresses) may keep a page's files (images,
+    # styles, scripts: most of a page's requests) for a few minutes, so a burst of visitors (an ad,
+    # a share) doesn't fetch each of them from this server. The page itself is not kept there:
+    # every view must reach this server to be counted (_log_hit). Browsers follow Cache-Control.
+    if is_asset(req_path) and not site.preview:
+        headers["CDN-Cache-Control"] = "public, max-age=300, stale-while-revalidate=600"
     if hidden:
         headers["X-Robots-Tag"] = "noindex, nofollow"
     if ".." in req_path.split("/") or "\\" in req_path:
@@ -473,7 +479,8 @@ def _serve(site: Site, host: str, req_path: str, request: Request, mount: str = 
         url = storage.direct_download_url(ctx, entry["key"], filename=f"{name or 'report'}.pdf", inline=False)
         if url:
             _log_hit(site, host, req_path, entry.get("report_id"), 200, ua, request)
-            return RedirectResponse(url, status_code=302, headers={**headers, "Cache-Control": "no-store"})
+            return RedirectResponse(url, status_code=302, headers={**headers, "Cache-Control": "no-store",
+                                                                   "CDN-Cache-Control": "no-store"})
     try:
         data = storage.get(ctx, entry["key"])
     except StorageError:

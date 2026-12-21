@@ -57,7 +57,7 @@ export function useReports(tenantId: string | undefined) {
     initialData: () => cachedReports<{ reports: Report[] }>(tenantId),
     initialDataUpdatedAt: 0,
     enabled: !!tenantId,
-    refetchInterval: (q) => (q.state.data?.reports.some((r) => r.status === "Processing") ? 2500 : false),
+    refetchInterval: (q) => (q.state.data?.reports.some((r) => r.status === "Processing") ? 5000 : false),
   });
 }
 

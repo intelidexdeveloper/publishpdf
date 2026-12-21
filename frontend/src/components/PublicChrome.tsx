@@ -11,7 +11,7 @@ import ThemeToggle from "./ThemeToggle";
  *  anchors on this page; elsewhere they lead back to the landing page's sections. */
 export function PublicBar({ onHome = false }: { onHome?: boolean }) {
   const at = (id: string) => (onHome ? `#${id}` : `${PUBLIC_HOME}#${id}`);
-  const me = useMe();
+  const me = useMe({ onlyIfKnown: true });
   // Signed-in buttons only after the first render, which must match the prerendered HTML.
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);

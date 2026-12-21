@@ -199,6 +199,25 @@ def pdf_design_override(proposal: dict) -> dict:
     return {"colors": dict(proposal["theme"]["colors"]), "typography": dict(proposal["theme"]["typography"])}
 
 
+# A PDF's design proposal never changes once stored (its key carries the PDF's hash and the
+# proposal's version), so it is read from storage once per process, not on every poll of a report.
+_PDF_DESIGNS: dict[tuple[str, str], dict] = {}
+
+
+def _pdf_design_cached(ctx: Context, sha: str) -> dict | None:
+    key = pdf_design_key(sha)
+    memo = (str(ctx.tenant_id), key)
+    if memo in _PDF_DESIGNS:
+        return _PDF_DESIGNS[memo]
+    if not storage.exists(ctx, key):
+        return None                                  # (not kept: it may be made later)
+    p = pdf_design_override(json.loads(storage.get(ctx, key)))
+    if len(_PDF_DESIGNS) > 2000:
+        _PDF_DESIGNS.clear()
+    _PDF_DESIGNS[memo] = p
+    return p
+
+
 def design_source(ctx: Context, report: Report, sha: str | None) -> str:
     """Where the report's design comes from: "pdf" (its colours and fonts are the ones read from
     its PDF, or it has no design of its own yet: its next build takes its PDF's) or "custom"
@@ -209,11 +228,10 @@ def design_source(ctx: Context, report: Report, sha: str | None) -> str:
     if not sha:
         return "custom"
     try:
-        key = pdf_design_key(sha)
-        if not storage.exists(ctx, key):
-            return "custom"
-        p = pdf_design_override(json.loads(storage.get(ctx, key)))
+        p = _pdf_design_cached(ctx, sha)
     except Exception:  # noqa: BLE001
+        return "custom"
+    if p is None:
         return "custom"
     oc, ot = o.get("colors") or {}, o.get("typography") or {}
     same = all((oc.get(k) or "").upper() == p["colors"][k].upper() for k in _PDF_KEYS) \

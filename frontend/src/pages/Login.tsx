@@ -8,6 +8,7 @@ import { forgetMe } from "../session";
 import { Logo } from "../components/Brand";
 import { IconCheckCircle } from "../components/Icons";
 import { Button, Spinner } from "../components/Spinner";
+import { Turnstile } from "../components/Turnstile";
 
 type Step = "email" | "code" | "profile";
 
@@ -17,6 +18,7 @@ export default function Login() {
   const [digits, setDigits] = useState<string[]>(Array(6).fill(""));
   const [devCode, setDevCode] = useState<string | null>(null);
   const [signupToken, setSignupToken] = useState<string | null>(null);
+  const [humanToken, setHumanToken] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [company, setCompany] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -85,7 +87,7 @@ export default function Login() {
     setBusy("signup");
     setError(null);
     try {
-      await done(await post<{ me?: Me | null }>("/api/auth/signup", { signup_token: signupToken, name, company }));
+      await done(await post<{ me?: Me | null }>("/api/auth/signup", { signup_token: signupToken, name, company, human_token: humanToken }));
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -254,6 +256,7 @@ export default function Login() {
                 <span className="label">Company name</span>
                 <input required value={company} onChange={(e) => setCompany(e.target.value)} autoComplete="organization" placeholder="e.g. Acme Industries Limited" />
               </label>
+              <Turnstile onToken={setHumanToken} />
               {error && <p className="error" role="alert">{error}</p>}
               <Button className="primary lg" disabled={busy !== null} busy={busy === "signup"} busyLabel="Creating your workspace">Create workspace</Button>
             </form>

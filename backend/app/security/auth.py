@@ -243,10 +243,15 @@ def request_email_code(email: str, ip: str | None = None) -> str | None:
     the console email backend."""
     settings = get_settings()
     email = normalize_email(email)
+    from app.security import signup_guard
+
     with db.session(system_context()) as s:
         user = s.scalars(select(User).where(User.email == email)).first()
         if user is not None and user.disabled_at is not None:
             return None
+        if user is None and settings.allow_self_signup:
+            signup_guard.check_new_email(email)
+        signup_guard.check_code_rate_for_ip(s, ip)
         code = _new_email_code(s, email, ip)
     emailer.send_mail(email, emails.sign_in_code(code, settings.email_code_ttl_minutes))
     if settings.env == "development" and settings.email_backend == "console":
@@ -281,14 +286,19 @@ def verify_email_code(email: str, code: str, ip: str | None, user_agent: str | N
         return CodeResult(signup_token=signup)
 
 
-def complete_signup(signup_token: str, name: str, company: str, ip: str | None, user_agent: str | None) -> str:
-    """Create the user and their own workspace (they become its admin); returns a session token."""
+def complete_signup(signup_token: str, name: str, company: str, ip: str | None, user_agent: str | None,
+                    human_token: str | None = None) -> str:
+    """Create the user and their own workspace (they become its admin); returns a session token.
+    signup_guard.SignupRefused when the sign-up guards refuse it."""
     from app.models import SignupToken
+    from app.security import signup_guard
 
     name, company = name.strip()[:120], company.strip()[:200]
     if not name or not company:
         raise AuthError("Enter your name and your company's name.")
+    signup_guard.check_human(human_token, ip)
     with db.session(system_context()) as s:
+        signup_guard.check_signup_rate_for_ip(s, ip)
         st = s.execute(text("""UPDATE signup_tokens SET used_at = now()
                                WHERE token_hash = :h AND used_at IS NULL AND expires_at > now()
                                RETURNING email"""), {"h": hash_token(signup_token)}).scalar()

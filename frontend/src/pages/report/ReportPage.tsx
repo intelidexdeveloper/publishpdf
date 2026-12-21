@@ -59,7 +59,7 @@ export default function ReportPage() {
     queryKey: ["report", reportId],
     queryFn: () => api<Report>(`/api/tenants/${tenantId}/reports/${reportId}`),
     enabled: !!reportId,
-    refetchInterval: (q) => (q.state.data?.versions?.[0]?.status === "processing" ? 2500 : false),
+    refetchInterval: (q) => (q.state.data?.versions?.[0]?.status === "processing" ? 5000 : false),
   });
   // The newest version has no ?version in the address; an older one is ?version=<its number>.
   const versions = report.data?.versions ?? [];
@@ -79,7 +79,8 @@ export default function ReportPage() {
       return next;
     },
     enabled: !!versionId && !!reportId,
-    refetchInterval: (q) => (q.state.data?.status === "processing" ? 1500 : false),
+    // (every 3 s: often enough for the progress bar, and half the load on the server of 1.5 s)
+    refetchInterval: (q) => (q.state.data?.status === "processing" ? 3000 : false),
   });
   const v = version.data;
   useBuildDoneNotice(v, report.data ? `${report.data.company_name}: ${report.data.period_label}` : "Your report");

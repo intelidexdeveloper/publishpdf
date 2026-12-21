@@ -49,6 +49,7 @@ class FakeRazorpay:
         self.foreign_customer = False
         self.down = False
         self.customers = 0
+        self.customer_ids: set[str] = set()            # customers made in this key mode
         self.payments: dict[str, dict] = {}            # pay_id -> payment entity Razorpay holds
         self.agents: list[str | None] = []             # each call's User-Agent
 
@@ -82,8 +83,15 @@ class FakeRazorpay:
             assert body["fail_existing"] == "0" and "workspace" in body["notes"]
             assert "name" not in body or re.fullmatch(r"[A-Za-z0-9 .'/@()-]{3,50}", body["name"])
             notes = {"workspace": "someone-else"} if self.foreign_customer else body["notes"]
-            return httpx.Response(200, json={"id": _id("cust_"), "entity": "customer", "notes": notes,
+            cid = _id("cust_")
+            self.customer_ids.add(cid)
+            return httpx.Response(200, json={"id": cid, "entity": "customer", "notes": notes,
                                              "email": body.get("email")})
+        m = re.fullmatch(r"/customers/(cust_\w+)", path)
+        if m and request.method == "GET":
+            if m.group(1) not in self.customer_ids:     # made with the other key mode (test vs live)
+                return httpx.Response(400, json={"error": {"code": "BAD_REQUEST_ERROR", "description": "The id provided does not exist"}})
+            return httpx.Response(200, json={"id": m.group(1), "entity": "customer"})
         m = re.fullmatch(r"/payments/(pay_\w+)", path)
         if m and request.method == "GET":
             p = self.payments.get(m.group(1))
@@ -456,6 +464,19 @@ def test_the_workspace_gets_one_razorpay_customer_and_checkout_may_save_methods(
     assert o1["remember_customer"] is False          # nothing saved for next time: Razorpay's checkout each time
     made = [c for c in rzp.calls if c["path"] == "/customers"][0]["body"]
     assert made["notes"] == {"product": "publishpdf", "workspace": str(t.id)} and made["name"] == "Demo Co Ltd (synthetic)"
+
+
+def test_a_customer_saved_under_test_keys_is_replaced_once_the_keys_are_live(client, rzp):
+    # The workspace paid (or tried to) while the platform used test keys: its saved customer
+    # doesn't exist for the live keys, and Checkout refused every payment for that workspace only.
+    t = _admin(client)
+    with db.session(system_context()) as s:
+        s.execute(text("INSERT INTO billing_profiles (tenant_id, razorpay_customer_id) VALUES (:t, 'cust_madeInTestMode')"),
+                  {"t": t.id})
+    o = _buy(client, t, 100)
+    assert o["customer_id"].startswith("cust_") and o["customer_id"] != "cust_madeInTestMode" and rzp.customers == 1
+    assert _q("SELECT razorpay_customer_id AS c FROM billing_profiles WHERE tenant_id = :t", t=t.id).c == o["customer_id"]
+    assert _buy(client, t, 100)["customer_id"] == o["customer_id"] and rzp.customers == 1     # kept from then on
 
 
 def test_a_customer_razorpay_says_belongs_to_someone_else_is_never_used(client, rzp):

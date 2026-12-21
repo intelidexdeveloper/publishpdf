@@ -137,6 +137,43 @@ def create_app() -> FastAPI:
                 "commit": (os.environ.get("VERCEL_GIT_COMMIT_SHA") or "")[:7] or None,
                 "vercel_env": os.environ.get("VERCEL_ENV")}
 
+    @app.get("/healthz/alert")
+    def healthz_alert() -> Response:
+        """For an outside uptime monitor (UptimeRobot, Better Stack…), which only looks at the HTTP
+        status: 200 when all is well, 503 with the reason when people would notice something wrong
+        (no PDF worker running, the queue stuck, uploads waiting too long, the database schema
+        behind). /healthz itself stays 200 for the host's deploy check."""
+        from app import jobs
+        from app.config import get_settings
+        problems: list[str] = []
+        try:
+            with db.session(system_context()) as s:
+                s.execute(text("SELECT 1"))
+        except Exception:  # noqa: BLE001
+            return Response("database unreachable\n", status_code=503, media_type="text/plain")
+        try:
+            q = jobs.queue_health()
+        except Exception:  # noqa: BLE001
+            q = None
+            problems.append("queue health unknown")
+        if q:
+            wait = get_settings().alert_queue_wait_minutes * 60
+            if not q.get("workers_alive"):
+                problems.append("no PDF worker is running")
+            if q.get("stalled"):
+                problems.append("the job queue is stalled")
+            if wait > 0 and (q.get("oldest_queued_seconds") or 0) > wait:
+                problems.append(f"an upload has waited {round(q['oldest_queued_seconds'] / 60)} min to start")
+        try:
+            if (_schema_state() or {}).get("behind"):
+                problems.append("database migrations not applied")
+        except Exception:  # noqa: BLE001
+            pass
+        if problems:
+            return Response("; ".join(problems) + "\n", status_code=503, media_type="text/plain",
+                            headers={"Cache-Control": "no-store"})
+        return Response("ok\n", media_type="text/plain", headers={"Cache-Control": "no-store"})
+
     @app.get("/api/schema/report.schema.json")
     def report_json_schema() -> Response:
         """The published JSON Schema for report documents (brief §4.3)."""

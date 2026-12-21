@@ -103,6 +103,14 @@ class Settings(BaseSettings):
     mfa_required_for_admins: bool = Field(default=False, alias="MFA_REQUIRED_FOR_ADMINS")
     email_code_ttl_minutes: int = Field(default=10, alias="EMAIL_CODE_TTL_MINUTES")
     allow_self_signup: bool = Field(default=True, alias="ALLOW_SELF_SIGNUP")
+    # Guards on self sign-up (app.security.signup_guard). 0 turns a limit off.
+    signups_per_ip_per_day: int = Field(default=3, ge=0, alias="SIGNUPS_PER_IP_PER_DAY")
+    codes_per_ip_per_hour: int = Field(default=20, ge=0, alias="CODES_PER_IP_PER_HOUR")
+    block_disposable_email: bool = Field(default=True, alias="BLOCK_DISPOSABLE_EMAIL")
+    extra_blocked_email_domains: str | None = Field(default=None, alias="EXTRA_BLOCKED_EMAIL_DOMAINS")
+    # Cloudflare Turnstile on the last sign-up step: set both (the site key goes to the dashboard
+    # build as VITE_TURNSTILE_SITE_KEY). Unset: no check.
+    turnstile_secret_key: str | None = Field(default=None, alias="TURNSTILE_SECRET_KEY")
 
     # --- Email ----------------------------------------------------------------
     email_backend: str = Field(default="console", alias="EMAIL_BACKEND")  # console | smtp
@@ -360,6 +368,8 @@ class Settings(BaseSettings):
     job_max_attempts: int = Field(default=3, alias="JOB_MAX_ATTEMPTS")
     # Several jobs at once, so one long report never holds up a new upload.
     job_concurrency: int = Field(default=3, alias="JOB_CONCURRENCY")
+    # /healthz/alert answers 503 once the oldest queued upload has waited this long (0: never).
+    alert_queue_wait_minutes: int = Field(default=15, ge=0, alias="ALERT_QUEUE_WAIT_MINUTES")
     # A job running longer than this is stopped and recorded as failed (the worker slot restarts).
     job_timeout_seconds: int = Field(default=1200, alias="JOB_TIMEOUT_SECONDS")
     job_poll_seconds: float = Field(default=1.0, alias="JOB_POLL_SECONDS")

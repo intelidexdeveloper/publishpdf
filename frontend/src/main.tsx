@@ -18,7 +18,10 @@ initTheme();
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      retry: (count, err) => !(err instanceof ApiError && err.status < 500) && count < 2,
+      // A server hiccup (a 502 while it is busy) is tried again quietly, a little later each time,
+      // before anything is shown; a "no" from the server (4xx) is not.
+      retry: (count, err) => !(err instanceof ApiError && err.status < 500) && count < 3,
+      retryDelay: (n) => Math.min(8000, 1000 * 2 ** n),
       refetchOnWindowFocus: false,
     },
   },
