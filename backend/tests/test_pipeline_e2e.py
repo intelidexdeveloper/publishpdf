@@ -485,7 +485,26 @@ def test_ga4_only_on_that_tenants_published_pages(admin_client, client):
                                              "user-agent": "Mozilla/5.0 (compatible; GPTBot/1.2)"})
     stats = admin.get(f"/api/tenants/{t.id}/analytics/stats").json()
     rep = next(r for r in stats["reports"] if r["report_id"] == rid)
-    assert rep["views"] >= 1 and rep["crawlers"].get("GPTBot") == 1
+    assert rep["views"] == 1 and rep["crawlers"].get("GPTBot") == 1
+
+    # The images and fonts a page loads are not visits: not logged now, and not counted when an
+    # older log has them.
+    import uuid as _uuid
+    from sqlalchemy import select as _select
+    from app import db as _db
+    from app.models import EdgeHit
+    from app.tenancy import worker_context
+    asset = "/fy2026/q4/results/pages/p0001.webp"
+    pub.get(asset, headers={"host": f"{t.slug}.preview.platform.example.com", "user-agent": "Mozilla/5.0"})
+    with _db.session(worker_context(t.id)) as s:
+        assert not s.scalars(_select(EdgeHit).where(EdgeHit.tenant_id == t.id, EdgeHit.path == asset)).all()
+        for path in (asset, "/fy2026/q4/results/fonts/Arimo-Regular.WOFF2"):
+            s.add(EdgeHit(tenant_id=t.id, host="x", path=path, report_id=_uuid.UUID(rid), status=200,
+                          agent_class="human"))
+    stats = admin.get(f"/api/tenants/{t.id}/analytics/stats").json()
+    rep = next(r for r in stats["reports"] if r["report_id"] == rid)
+    assert rep["views"] == 1
+    assert sum(d["views"] for d in stats["daily"]) == 1
 
 
 def test_a_live_report_missing_from_the_manifest_is_served_again(admin_client):

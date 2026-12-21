@@ -249,7 +249,23 @@ def _settings(tenant_id) -> TenantSettings | None:
         return st
 
 
+# Files a page loads by itself (its page images, fonts, styles, scripts): one visit to a report page
+# fetches many of these, so they are not visits and are never logged or counted as views.
+ASSET_EXTENSIONS = ("png", "webp", "jpg", "jpeg", "gif", "svg", "ico", "avif",
+                    "woff", "woff2", "ttf", "otf", "css", "js", "map")
+ASSET_PATH_RE = r"\.(" + "|".join(ASSET_EXTENSIONS) + r")$"
+_ASSET_PATH = re.compile(ASSET_PATH_RE, re.I)
+
+
+def is_asset(path: str) -> bool:
+    """True for a file a page loads by itself (an image, a font…), as opposed to a page or a
+    document someone opens (a report page, its PDF, its Markdown copy, robots.txt…)."""
+    return bool(_ASSET_PATH.search(path))
+
+
 def _log_hit(site: Site, host: str, path: str, report_id: str | None, status: int, ua: str) -> None:
+    if is_asset(path):
+        return
     try:
         with db.session(worker_context(site.tenant_id)) as s:  # type: ignore[arg-type]
             s.add(EdgeHit(tenant_id=site.tenant_id, host=host[:253], path=path[:500], report_id=report_id,

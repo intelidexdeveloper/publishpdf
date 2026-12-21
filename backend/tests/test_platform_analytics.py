@@ -102,3 +102,14 @@ def test_the_platform_tag_is_on_every_workspaces_published_pages(admin_client, m
     assert _configured(second_page.text) == ["G-PLAT1234"]
     assert f"ppdf-consent:{other.id}:G-PLAT1234" in second_page.text
     assert f"ppdf-consent:{t.id}:G-PLAT1234" in page
+
+
+def test_files_a_page_loads_by_itself_are_not_visits():
+    from app.public import is_asset
+    for path in ("/fy2026/q1/report/pages/p0001.webp", "/fy2026/q1/report/fonts/Arimo-Bold.woff2",
+                 "/logo.PNG", "/a/b.svg", "/app.js", "/site.css"):
+        assert is_asset(path), path
+    for path in ("/", "/fy2026/q1/report/", "/fy2026/q1/report/index.html", "/fy2026/q1/report/report.md",
+                 "/fy2026/q1/report/report.pdf", "/robots.txt", "/sitemap.xml", "/fy2026/q1/report/figures.csv",
+                 "/llms.txt", "/webp-guide/"):
+        assert not is_asset(path), path

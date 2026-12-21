@@ -731,12 +731,15 @@ def put_analytics(body: AnalyticsIn, ctx: Context = Depends(require("analytics.m
 def analytics_stats(days: int = 30, ctx: Context = Depends(require("report.view"))) -> dict:
     days = max(1, min(days, 365))
     since = datetime.now(timezone.utc) - timedelta(days=days)
+    # Image, font… requests logged before app.public stopped logging them are not visits either.
+    from app.public import ASSET_PATH_RE
+    counted = (EdgeHit.at >= since, EdgeHit.status < 400, ~EdgeHit.path.regexp_match(ASSET_PATH_RE, flags="i"))
     with db.session(ctx) as s:
         rows = s.execute(select(EdgeHit.report_id, EdgeHit.agent_class, func.count())
-                         .where(EdgeHit.at >= since, EdgeHit.status < 400)
+                         .where(*counted)
                          .group_by(EdgeHit.report_id, EdgeHit.agent_class)).all()
         daily = s.execute(select(func.date_trunc("day", EdgeHit.at).label("d"), EdgeHit.agent_class, func.count())
-                          .where(EdgeHit.at >= since, EdgeHit.status < 400)
+                          .where(*counted)
                           .group_by("d", EdgeHit.agent_class).order_by("d")).all()
         reports = {str(r.id): r for r in s.scalars(select(Report)).all()}
     per: dict[str, dict] = {}
