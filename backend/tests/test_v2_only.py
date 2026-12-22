@@ -148,13 +148,14 @@ def test_a_scanned_pdf_stops_with_the_scan_message(admin_client, v2_on, old_read
 
 def test_ai_credits_used_up_stop_with_the_credits_message(admin_client, v2_on, old_reader_calls):  # noqa: F811
     client, t, _ = admin_client
+    rid, vid = _create(client, t, _pdf())
+    # used up between the upload and its build (with none left, the upload itself is refused)
     with db.session(system_context()) as s:
         s.execute(text("UPDATE tenants SET ai_monthly_credit_limit = 0 WHERE id = :t"), {"t": t.id})
-    rid, vid = _create(client, t, _pdf())
     drain()
     v, why = _stopped(client, t, rid, vid)
     assert v["status"] == "failed"
-    assert v["error"] == "This month's pages are used up. Add pages in Usage or choose a bigger plan, then build again."
+    assert v["error"] == "Your AI credits are used up. Add credits in Usage or choose a bigger plan, then build again."
     assert why["kind"] == "credits"
     assert v2_on.requests == [] and old_reader_calls == []
 

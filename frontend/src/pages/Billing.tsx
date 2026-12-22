@@ -7,7 +7,7 @@ import {
 } from "../components/BillingUi";
 import { IconCard, IconChevronRight, IconLayers, IconPencil, IconReceipt, IconShield } from "../components/Icons";
 import { Button, SkeletonRows } from "../components/Spinner";
-import { pagesFor } from "../allowance";
+import { creditsN, pagesFor, pagesN } from "../allowance";
 import { inr, PAY_OFF, type PlanState, utcDay } from "./Credits";
 import { useTenantId } from "../workspace";
 
@@ -86,13 +86,14 @@ function PlanSummary({ plan: p, isAdmin, onPlans, onBuy }: { plan: PlanState; is
       </div>
       <dl className="bp-hero-facts">
         <div><dt>Price</dt><dd>{price ? <>{inr(price)}<span className="muted small"> / month</span></> : price === 0 ? "Free" : "Agreed with you"}</dd></div>
-        <div><dt>{p.trial ? "Trial pages" : "Monthly pages"}</dt><dd>{p.allowance.limit === null ? "No limit" : `About ${pagesFor(p.allowance.limit).toLocaleString()}`}</dd></div>
-        <div><dt>{p.paid_through ? (p.cancelled_at ? "Ends on" : "Paid through") : p.trial ? "Trial ends" : "Pages renew"}</dt>
+        <div><dt>{p.trial ? "Trial pages" : "Monthly pages"}</dt><dd>{!p.pages || p.pages.limit === null ? "No limit" : p.pages.limit.toLocaleString()}</dd></div>
+        <div><dt>{p.trial ? "Trial AI credits" : "Monthly AI credits"}</dt><dd>{p.allowance.limit === null ? "No limit" : p.allowance.limit.toLocaleString()}</dd></div>
+        <div><dt>{p.paid_through ? (p.cancelled_at ? "Ends on" : "Paid through") : p.trial ? "Trial ends" : "Renews on"}</dt>
           <dd>{utcDay(p.paid_through ?? p.trial?.ends_at ?? p.renews_on)}</dd></div>
       </dl>
       <div className="bp-hero-actions">
         <button type="button" className="primary pill" onClick={onPlans}>{p.trial ? "Choose a plan" : "Change plan"}</button>
-        {isAdmin && <button type="button" className="secondary pill" onClick={onBuy}>Add pages</button>}
+        {isAdmin && <button type="button" className="secondary pill" onClick={onBuy}>Top up</button>}
       </div>
     </section>
   );
@@ -105,7 +106,7 @@ function Transactions({ tenantId }: { tenantId: string }) {
     queryFn: () => api<{ total: number; items: Txn[] }>(`/api/tenants/${tenantId}/billing/transactions?limit=${all ? 200 : PREVIEW}`),
     placeholderData: (prev) => prev });
   return (
-    <Section title="Transaction history" icon={<IconReceipt />} sub="Plan months and extra pages paid through Razorpay"
+    <Section title="Transaction history" icon={<IconReceipt />} sub="Plan months and top-ups paid through Razorpay"
       action={q.data && q.data.total > PREVIEW && (
         <button type="button" className="secondary pill sm" onClick={() => setAll(!all)}>{all ? "Show fewer" : "View all"}</button>)}>
       {q.isError ? <p className="error small">{q.error.message}</p> : !q.data ? <SkeletonRows rows={3} label="Loading transactions" />
@@ -113,7 +114,7 @@ function Transactions({ tenantId }: { tenantId: string }) {
           <div className="bp-empty">
             <span className="bp-empty-icon" aria-hidden><IconReceipt size={22} /></span>
             <strong>No transactions yet</strong>
-            <span className="muted small">When you pay for a plan or extra pages, the receipt shows up here.</span>
+            <span className="muted small">When you pay for a plan or a top-up, the receipt shows up here.</span>
           </div>
         ) : (
           <ul className="bp-list bp-txns">
@@ -134,7 +135,7 @@ function Transactions({ tenantId }: { tenantId: string }) {
                   </button>
                   {isOpen && (
                     <dl className="bp-txn-detail small">
-                      <dt>What</dt><dd>{t.kind === "plan" ? `${t.title} of the plan` : `About ${pagesFor(t.credits).toLocaleString()} pages added`}</dd>
+                      <dt>What</dt><dd>{t.kind === "plan" ? `${t.title} of the plan` : `${pagesN(pagesFor(t.credits))} and ${creditsN(t.credits)} added`}</dd>
                       {t.paid_through && <><dt>Paid through</dt><dd>{utcDay(t.paid_through)}</dd></>}
                       {t.reason && <><dt>Reason</dt><dd>{t.reason}</dd></>}
                       {t.refunded_at && <><dt>Refunded</dt><dd>{shortDate(t.refunded_at)}</dd></>}
@@ -220,7 +221,7 @@ function Payments({ plan }: { plan: PlanState | undefined }) {
   return (
     <Section title="Payments" icon={<IconShield size={17} />} sub="Through Razorpay's secure checkout">
       <ul className="bp-facts">
-        <li><strong>One checkout for everything.</strong> <span className="muted">Plans and extra pages open Razorpay's checkout; you choose how to pay there.</span></li>
+        <li><strong>One checkout for everything.</strong> <span className="muted">Plans and top-ups open Razorpay's checkout; you choose how to pay there.</span></li>
         <li><strong>Nothing stored here.</strong> <span className="muted">PublishPDF never sees or keeps your payment details. Razorpay handles them.</span></li>
         <li><strong>Nothing renews by itself.</strong> <span className="muted">Each plan month and each top-up of pages is a single payment, with a receipt in your transaction history.</span></li>
       </ul>

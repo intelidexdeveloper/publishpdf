@@ -41,7 +41,7 @@ const FAQS: [string, string][] = [
   ["Can I change a page after sharing it?", "Yes. Publish a new version and the link stays the same, so everyone who has it sees the update. Older versions are kept, and you can go back to one in a click."],
   ["Will Google and AI assistants find it?", "They can, if you let them. Your page is real text, so search engines and AI assistants like ChatGPT can read it and link to it. You choose who is allowed in Settings, and Analytics shows who visited. No one can promise a ranking or what an AI will say."],
   ["We publish financial reports. Can a number ever change?", "No. Numbers are copied from your PDF exactly as printed and checked nine different ways. If any number on the page doesn't match the PDF, the page can't go live. Anything unsure is shown to a person next to the PDF."],
-  ["Does it use AI?", "A little, to help lay out design-heavy pages for the web. It never writes or changes your words or numbers. Before it runs, you see how many of your monthly pages it can use."],
+  ["Does it use AI?", "A little, to help lay out design-heavy pages for the web. It never writes or changes your words or numbers. Before it runs, you see an estimate of the AI credits it will use."],
   ["How long does it take?", "In our tests a 20-page PDF became a finished page in about 5 seconds, and a 404-page annual report in about 3 minutes."],
 ];
 

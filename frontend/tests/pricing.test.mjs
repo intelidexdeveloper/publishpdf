@@ -1,6 +1,6 @@
 // The public pricing page (/pricing): prerendered with every plan, the trial's terms and the
-// top-ups, from the one list of published prices (src/pricing.ts), told in pages, PDFs and days,
-// never AI credits. And the landing page's message. node --test; Vite compiles the TS.
+// top-ups, from the one list of published prices (src/pricing.ts), told in pages, AI credits
+// and days. And the landing page's message. node --test; Vite compiles the TS.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -38,14 +38,14 @@ test("it states the trial's terms and the top-ups", () => {
   assert.ok(html.includes(`${days} days, ${dailyPdfs} projects a day`));
   assert.ok(html.includes(`first ${pages} pages`));
   for (const [credits, rupees] of pricing.TOP_UPS) assert.ok(html.includes(pricing.inrPrice(rupees)), String(credits));
-  assert.ok(text(html).includes("About 225") && text(html).includes("About 900"), "top-ups as pages");
+  assert.ok(text(html).includes("225 250 ₹1,499") && text(html).includes("900 1,000 ₹4,999"), "top-ups as pages and AI credits");
 });
 
-test("plans are told in pages and days, never credits", () => {
+test("plans are told in pages and AI credits, a page being a page", () => {
   const t = text(server.render("/pricing"));
-  for (const s of ["Projects 15 a month", "Pages 450 a month", "Projects 60 a month", "Pages 1,800 a month", "7 days free", "About 225", "What a 30-page PDF uses"])
+  for (const s of ["Projects 15 a month", "Pages 450 a month", "Projects 60 a month", "Pages 1,800 a month", "7 days free", "500 AI credits a month", "2,000 AI credits a month", "a 50-page PDF uses 50", "What are AI credits?", "What a 30-page PDF uses"])
     assert.ok(t.includes(s), s);
-  assert.ok(!/credit/i.test(t), "no credits on the pricing page");
+  assert.ok(!/counts? for less/i.test(t), "no page counts for less than one");
 });
 
 test("the landing page links to it", () => {
@@ -58,7 +58,6 @@ test("the landing page leads with a PDF turned into a page you can share, with r
   assert.equal(h1, "Turn any PDF into a page you can share.");
   assert.ok(html.includes('id="use-cases"') && html.includes("Financial and investor reports"), "reports are one use case");
   assert.ok(!html.includes("Make AI know"), "the old headline is gone");
-  assert.ok(!/credit/i.test(text(html)), "no credits on the landing page");
 });
 
 test("the landing page speaks plainly: no file formats or crawler names", () => {

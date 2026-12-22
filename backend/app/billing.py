@@ -31,7 +31,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app import ai_usage, audit, db, payments
+from app import ai_usage, audit, db, page_meter, payments
 from app.tenancy import Context, system_context
 
 log = logging.getLogger(__name__)
@@ -224,7 +224,9 @@ def credits(ctx: Context) -> dict[str, Any]:
         bal = s.scalar(text("SELECT credit_balance FROM tenants WHERE id = :t"), {"t": tid})
         row = s.execute(text("""SELECT auto_reload_enabled, auto_reload_below, auto_reload_pack
                                 FROM billing_profiles WHERE tenant_id = :t"""), {"t": tid}).first()
-    return {"balance": ai_usage.balance_shown(bal), "packs": payments.packs(), "payments_ready": payments.ready(),
+        pages = page_meter.state(s, tid)["added"]
+    # `balance`: bought AI credits left; `pages`: bought pages left. A pack adds both.
+    return {"balance": ai_usage.balance_shown(bal), "pages": pages, "packs": payments.packs(), "payments_ready": payments.ready(),
             "auto_reload": _reload(row)}
 
 
@@ -235,7 +237,7 @@ def save_auto_reload(ctx: Context, *, enabled: bool, below: int | None, pack: in
     if enabled and (below is None or pack is None):
         raise BillingError("Pick the balance to reload below and the pack to buy.")
     if pack is not None and pack not in on_sale:
-        raise BillingError("Those extra pages aren't on sale.")
+        raise BillingError("That top-up isn't on sale.")
     with db.session(system_context()) as s:
         before = s.execute(text("""SELECT auto_reload_enabled, auto_reload_below, auto_reload_pack
                                    FROM billing_profiles WHERE tenant_id = :t"""), {"t": tid}).first()

@@ -49,7 +49,7 @@ from typing import Any
 
 from sqlalchemy import text
 
-from app import audit, db, jobs, plans
+from app import audit, db, jobs, page_meter, plans
 from app.config import get_settings
 from app.tenancy import Context, system_context
 
@@ -369,9 +369,14 @@ def create_order(ctx: Context, plan_key: str, *, email: str | None = None) -> di
                        description=description, email=email)
 
 
+def pack_title(credits: int) -> str:
+    """What a pack adds: "450 pages + 500 AI credits"."""
+    return f"{plans.pages_for(credits):,} pages + {plans.credits_text(credits)}"
+
+
 def packs() -> list[dict[str, Any]]:
-    """The credit packs on sale (CREDIT_PACKS), fewest credits first, with the price per credit."""
-    return [{"credits": c, "price_inr": r, "per_credit_inr": round(r / c, 2)} for c, r in get_settings().credit_pack_prices]
+    """The packs on sale (CREDIT_PACKS), fewest credits first: the credits and pages each adds."""
+    return [{"credits": c, "pages": plans.pages_for(c), "price_inr": r, "per_credit_inr": round(r / c, 2)} for c, r in get_settings().credit_pack_prices]
 
 
 def create_pack_order(ctx: Context, credits: int, *, email: str | None = None) -> dict[str, Any]:
@@ -379,11 +384,11 @@ def create_pack_order(ctx: Context, credits: int, *, email: str | None = None) -
     its price there; the browser only says which pack."""
     price = dict(get_settings().credit_pack_prices).get(credits)
     if price is None:
-        raise PaymentError("Those extra pages aren't on sale." if get_settings().credit_pack_prices
-                           else "Extra pages aren't on sale on this platform yet.")
+        raise PaymentError("That top-up isn't on sale." if get_settings().credit_pack_prices
+                           else "Top-ups aren't on sale on this platform yet.")
     _keys()
     return _open_order(ctx, kind="credits", plan_key=None, amount=price * 100, credits=credits,
-                       notes={"credits": str(credits)}, description=f"About {plans.pages_for(credits):,} extra pages", email=email)
+                       notes={"credits": str(credits)}, description=pack_title(credits), email=email)
 
 
 # ------------------------------------------------------------------ 2. count a payment
@@ -398,15 +403,16 @@ _COUNTED = ("paid", "refunded")
 
 
 def _add_credits(s, row, actor: uuid.UUID | None, payment_id: str, via: str) -> None:
-    """A pack's credits go on the bought-credit balance, with one ledger row tied to the
-    payment (a second one for the same payment is refused by the database)."""
+    """A pack's credits go on the bought-credit balance and its pages on the bought pages, each
+    with one ledger row tied to the payment (a second one is refused by the database)."""
     bal = s.execute(text("UPDATE tenants SET credit_balance = credit_balance + :c WHERE id = :t RETURNING credit_balance"),
                     {"c": row.credits, "t": row.tenant_id}).scalar_one()
     s.execute(text("""INSERT INTO credit_ledger (tenant_id, kind, credits, balance_after, payment_id)
                       VALUES (:t, 'purchase', :c, :b, :p)"""), {"t": row.tenant_id, "c": row.credits, "b": bal, "p": row.id})
+    pages = page_meter.add_pack(s, row.tenant_id, row.id, row.credits)
     audit.record(s, system_context(), "tenant.credits_bought", tenant_id=row.tenant_id, actor_user_id=actor,
                  target_type="payment", target_id=row.razorpay_order_id,
-                 after={"credits": row.credits, "amount_paise": row.amount_paise, "balance": float(bal),
+                 after={"credits": row.credits, "pages": pages, "amount_paise": row.amount_paise, "balance": float(bal),
                         "payment_id": payment_id, "via": via})
 
 
@@ -608,7 +614,8 @@ def _mark_refunded(s, row, refund: dict[str, Any], payment_entity: dict[str, Any
                          {"t": row.tenant_id, "c": row.credits}).one()
         s.execute(text("""INSERT INTO credit_ledger (tenant_id, kind, credits, balance_after, payment_id)
                           VALUES (:t, 'refund', :c, :b, :p)"""), {"t": row.tenant_id, "c": -took.took, "b": took.bal, "p": row.id})
-        after.update(credits_taken_back=float(took.took), balance=float(took.bal))
+        after.update(credits_taken_back=float(took.took), balance=float(took.bal),
+                     pages_taken_back=page_meter.take_back_pack(s, row.tenant_id, row.id, row.credits))
     audit.record(s, system_context(), "tenant.payment_refunded", tenant_id=row.tenant_id,
                  target_type="payment", target_id=row.razorpay_order_id, after=after)
     return True
@@ -855,7 +862,7 @@ _SHOWN = ("paid", "failed", "refunded", "void")
 
 def _out(r) -> dict[str, Any]:
     plan = plans.get(r.plan) if r.kind == "plan" else None
-    title = (f"{plan['name'] if plan else r.plan} · 1 month" if r.kind == "plan" else f"About {plans.pages_for(r.credits):,} extra pages")
+    title = (f"{plan['name'] if plan else r.plan} · 1 month" if r.kind == "plan" else pack_title(r.credits))
     return {"at": r.at.isoformat(), "kind": r.kind, "title": title, "plan": r.plan,
             "plan_name": (plan["name"] if plan else r.plan) if r.kind == "plan" else None,
             "amount_paise": r.amount_paise, "currency": r.currency, "credits": r.credits,

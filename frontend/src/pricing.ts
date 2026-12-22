@@ -1,8 +1,8 @@
 /* The published prices, as the public /pricing page states them. What a workspace is actually
  * charged comes from the server's settings (backend/app/plans.py: PLAN_PRICE_INR_STARTER,
  * PLAN_PRICE_INR_PRO, CREDIT_PACKS; the trial: TRIAL_*), which must be set to these values.
- * Allowances are kept in AI credits but always worded as pages (./allowance.ts). */
-import { pagesFor } from "./allowance";
+ * Each plan and top-up is a number of AI credits and the PDF pages that come with them (./allowance.ts). */
+import { creditsN, pagesFor } from "./allowance";
 
 /** One of a plan's two figures, under its heading (Projects, Pages): "15" "a month". */
 export interface Limit { value: string; unit: string }
@@ -31,7 +31,7 @@ export interface PublicPlan {
 export interface TrialTerms { days: number; dailyPdfs: number; pages: number; credits: number }
 export const TRIAL: TrialTerms = { days: 7, dailyPdfs: 3, pages: 10, credits: 150 };
 
-/** Each paid plan's monthly allowance, in credits (the server's PLANS; shown as pages). */
+/** Each paid plan's monthly allowance, in credits (the server's PLANS; its pages come from them). */
 const STARTER_CREDITS = 500, PRO_CREDITS = 2000;
 
 /** The plan whose monthly pages cover `pages` (the pricing page's plan finder), and how much of
@@ -49,7 +49,7 @@ const monthly = (credits: number): Pick<PublicPlan, "projects" | "pages" | "note
   return {
     projects: { value: Math.round(pages / PROJECT_PAGES).toLocaleString("en-US"), unit: "a month" },
     pages: { value: pages.toLocaleString("en-US"), unit: "a month" },
-    note: `About ${PROJECT_PAGES} pages per project`,
+    note: `${creditsN(credits)} a month · projects of ${PROJECT_PAGES} pages`,
   };
 };
 
@@ -60,7 +60,7 @@ export const planCopy = (trial: TrialTerms = TRIAL): PublicPlan[] => [
     key: "free", name: "Free trial", inr: 0, usd: 0,
     projects: { value: String(trial.dailyPdfs), unit: "a day" },
     pages: { value: String(trial.pages), unit: "per project" },
-    note: `${trial.days} days free`,
+    note: `${trial.days} days free · ${creditsN(trial.credits)}`,
     blurb: `Try PublishPDF on your own PDFs for ${trial.days} days. No card needed.`,
     features: [
       `${trial.days} days, ${trial.dailyPdfs} projects a day`,
@@ -77,7 +77,7 @@ export const planCopy = (trial: TrialTerms = TRIAL): PublicPlan[] => [
       "Every page of every project converted",
       "Your own domain",
       "Exact PDF look or web page",
-      "Buy extra pages whenever you need them",
+      "Buy extra pages and AI credits whenever you need them",
     ],
     cta: "Choose Starter",
   },
@@ -110,18 +110,16 @@ export const planCopy = (trial: TrialTerms = TRIAL): PublicPlan[] => [
 
 export const PUBLIC_PLANS: PublicPlan[] = planCopy();
 
-/** Top-ups: credits (the server's CREDIT_PACKS), whole rupees, the amount charged. Shown as pages. */
+/** Top-ups: credits (the server's CREDIT_PACKS), whole rupees, the amount charged. Each adds its credits and their pages. */
 export const TOP_UPS: [number, number][] = [[250, 1499], [500, 2749], [1000, 4999]];
 
-/** Measured on 23 real 30-page PDFs: how many pages of the allowance each type uses. A light,
- *  picture-led deck counts for fewer pages than it has, dense tables for more (credits 14–18,
- *  24–35, 45–58, 80–95 and a median of 34, at ./allowance.ts's rate). */
-export const PAGE_COSTS: [string, string][] = [
-  ["Light brochure or picture-led deck", "13–16"],
-  ["Presentation or slide deck", "22–32"],
-  ["Text-heavy or non-English document", "41–52"],
-  ["Dense financial statements", "72–86"],
-  ["Typical (median of all 23)", "31"],
+/** Measured on 23 real 30-page PDFs: the AI credits each type uses. */
+export const CREDIT_COSTS: [string, string][] = [
+  ["Light brochure or picture-led deck", "14–18"],
+  ["Presentation or slide deck", "24–35"],
+  ["Text-heavy or non-English document", "45–58"],
+  ["Dense financial statements", "80–95"],
+  ["Typical (median of all 23)", "34"],
 ];
 
 export const inrPrice = (n: number) =>

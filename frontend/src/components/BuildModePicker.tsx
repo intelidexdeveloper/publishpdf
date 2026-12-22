@@ -1,4 +1,3 @@
-import { pagesFor } from "../allowance";
 import { IconCheck, IconSparkle } from "./Icons";
 
 export type BuildMode = "layout" | "full";
@@ -65,13 +64,15 @@ export const BUILD_MODE_LABEL: Record<BuildMode, string> = {
 
 const SUMMARY: Record<BuildMode, string> = {
   layout: "AI designs every page as a real web page. You review any figures the checks flag.",
-  full: "AI design, plus AI help checking figures.",
+  full: "AI designs every page as a real web page, and helps check the figures.",
 };
 
 function points(o: BuildOption, checks: BuildOptions["checks"]): string[] {
   if (o.mode === "layout") return ["Every page rebuilt as a web page: headings, cards, stat tiles, galleries", "AI never writes words or numbers; it only arranges them",
     `${checksText(checks)}. Anything they flag waits for you to review`];
-  return [`Everything in “${BUILD_MODE_LABEL.layout}”, and:`, "AI double-checks flagged figures first, so fewer are left for you",
+  return ["Every page rebuilt as a web page: headings, cards, stat tiles, galleries",
+    "AI never writes words or numbers; it only arranges them",
+    "AI double-checks flagged figures first, so fewer are left for you",
     ...(o.labels_available ? ["AI names sections our rules can't"] : [])];
 }
 
@@ -88,28 +89,26 @@ const rows = (checks: BuildOptions["checks"]): { label: string; cells: Record<Bu
   { label: "Section labels", cells: { layout: "Rules", full: "Rules, then AI for the rest" } },
 ];
 
-/** The most of the workspace's monthly pages an option can use: kept in AI credits, shown as pages
- *  (../allowance.ts). */
-const pagesText = (credits: number) => `${pagesFor(credits).toLocaleString()} page${pagesFor(credits) === 1 ? "" : "s"}`;
-const creditText = (o: BuildOption) => (o.max_credits === 0 ? "Free" : `Up to ${pagesText(o.max_credits)}`);
+const creditsText = (n: number) => `${n.toLocaleString()} AI credit${n === 1 ? "" : "s"}`;
 
-/** The ways to build a PDF's page: what each does and the most of the allowance it can use. */
+/** The ways to build a PDF's page and what each does, the recommended one first. What the AI work
+ *  uses is counted in AI credits, and said once (the upload's last step), not on every option. */
 export default function BuildModePicker({ data, value, onChange, current, usage }: {
   data: BuildOptions; value: BuildMode; onChange: (m: BuildMode) => void; current?: BuildMode | null;
-  /** About what this PDF will really use (backend/app/estimates.py credits): shown instead of the caps. */
-  usage?: { low: number; high: number; label: string } | null;
+  /** About how many AI credits this PDF will really use (backend/app/estimates.py). */
+  usage?: { low: number; high: number } | null;
 }) {
   const a = data.allowance;
+  const options = [...data.options].sort((x, y) => Number(y.mode === "full") - Number(x.mode === "full"));
   const chosen = data.options.find((o) => o.mode === value);
   // What AI may still spend: the month's allowance left plus any bought top-ups.
   const left = a ? (a.available ?? a.remaining) : null;
   const short = !!chosen && left !== null && (usage ? usage.high : chosen.max_credits) > left;
-  const priceText = (o: BuildOption) => (usage && o.max_credits ? usage.label : creditText(o));
   return (
     <fieldset className="build-picker">
       <legend>How should we build the web page?</legend>
       <div className="build-options" role="radiogroup">
-        {data.options.map((o) => {
+        {options.map((o) => {
           const on = value === o.mode;
           const rec = o.mode === data.default;
           return (
@@ -118,38 +117,27 @@ export default function BuildModePicker({ data, value, onChange, current, usage 
               <input type="radio" name="build_mode" value={o.mode} checked={on} disabled={!o.available} onChange={() => onChange(o.mode)} />
               <span className="bo-head">
                 <span className="bo-radio" aria-hidden />
-                <span className="bo-title">{BUILD_MODE_LABEL[o.mode]}</span>
-                <span className="bo-spark" aria-hidden><IconSparkle size={16} /></span>
-              </span>
-              <span className="bo-price">
-                <span className={`bo-credits${o.max_credits ? "" : " free"}`}>{priceText(o)}</span>
-                {o.max_credits > 0 && <span className="bo-usd">{usage ? "of your monthly pages, likely" : "of your monthly pages, at most"}</span>}
+                <span className="bo-title big">{BUILD_MODE_LABEL[o.mode]}</span>
                 {current === o.mode && <span className="badge">Current</span>}
+                <span className="bo-spark" aria-hidden><IconSparkle size={16} /></span>
               </span>
               <span className="bo-summary">{SUMMARY[o.mode]}</span>
               <ul className="bo-points">
                 {points(o, data.checks).map((p) => <li key={p}><IconCheck size={14} />{p}</li>)}
               </ul>
               <span className="bo-best">Best for: {BEST[o.mode]}</span>
-              {!usage && o.mode === "full" && o.max_credits > 0 && (
-                <span className="bo-split">Layout up to {pagesText(o.parts.layout)} · double-check up to {pagesText(o.parts.check)}{o.labels_available ? ` · labels up to ${pagesText(o.parts.labels)}` : ""}</span>
-              )}
               {!o.available && <span className="error small">{o.unavailable_reason}</span>}
             </label>
           );
         })}
       </div>
       <p className="bo-note">
-        {usage ? "Pages shown are what PDFs like this one really used. You're charged only for the AI work your PDF needs, so dense pages use more than light ones."
-          : <>Pages shown are the most of your monthly pages an option can use. Most PDFs use far less: only design-heavy pages go
-        to the AI, a layout already made for this PDF is reused for free, and the double-check only runs if figures are flagged.</>}
-        {a && (a.limit === null ? " Your workspace has no monthly limit." :
-          ` You have about ${pagesText(a.remaining!)} of ${pagesText(a.limit)} left this month` +
-          (a.balance ? `, plus about ${pagesText(a.balance)} you added.` : "."))}
+        The AI work is counted in AI credits, and you're charged only for what your PDF really needs.
+        {a && a.limit !== null && ` You have ${creditsText(a.remaining!)} of ${a.limit.toLocaleString()} left${a.balance ? `, plus ${a.balance.toLocaleString()} you added` : ""}.`}
       </p>
       {short && (
         <p className="callout warn small" style={{ marginTop: 8 }}>
-          This could need more than the {pagesText(left!)} you have left. AI stops when they run out: the rest of the page
+          This could need more than the {creditsText(left!)} you have left. AI stops when they run out: the rest of the page
           is built without AI, and nothing fails.
         </p>
       )}
@@ -157,12 +145,11 @@ export default function BuildModePicker({ data, value, onChange, current, usage 
         <summary className="small">Compare the options</summary>
         <div className="table-wrap">
           <table>
-            <thead><tr><th />{data.options.map((o) => <th key={o.mode}>{BUILD_MODE_LABEL[o.mode]}</th>)}</tr></thead>
+            <thead><tr><th />{options.map((o) => <th key={o.mode}>{BUILD_MODE_LABEL[o.mode]}</th>)}</tr></thead>
             <tbody>
               {rows(data.checks).map((r) => (
-                <tr key={r.label}><th scope="row">{r.label}</th>{data.options.map((o) => <td key={o.mode}>{r.cells[o.mode]}</td>)}</tr>
+                <tr key={r.label}><th scope="row">{r.label}</th>{options.map((o) => <td key={o.mode}>{r.cells[o.mode]}</td>)}</tr>
               ))}
-              <tr><th scope="row">{usage ? "Pages this PDF will likely use" : "Most pages this PDF can use"}</th>{data.options.map((o) => <td key={o.mode}><strong>{priceText(o)}</strong></td>)}</tr>
             </tbody>
           </table>
         </div>

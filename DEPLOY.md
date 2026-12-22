@@ -73,6 +73,13 @@ WHERE slug ~ '^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$
    OR slug IN ('admin','api','app','assets','auth','brand','healthz','invite','login','logout','mfa','signup','sites','static','t')
    OR slug !~ '^[a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?$';
 ```
+**0024 (pages counted on their own)** adds `page_ledger`. Order: migrate, then the API and worker,
+then the dashboard: the new API needs the table on every upload. Each PDF uploaded from then on
+counts its real pages against the plan (Starter 450, Pro 1,800, a custom allowance 0.9 × its credits);
+PDFs uploaded earlier in the month aren't counted. Workspaces holding bought credits get the matching
+pages (an `opening` row). To see who that is:
+`SELECT t.slug, l.added FROM page_ledger l JOIN tenants t ON t.id = l.tenant_id WHERE l.kind = 'opening';`
+
 **Downgrade** (`alembic downgrade <rev>`, owner role): 0017 gives renamed workspaces their old slug
 back; 0016 drops the report slugs and item numbers; 0013 deletes credit-pack, refunded and void
 payments (it runs in the system context: before that fix, payments' row-level security hid the rows

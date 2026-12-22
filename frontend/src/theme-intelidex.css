@@ -405,7 +405,6 @@ ol.steps li.current { background: var(--ix-azure); color: #fff; border-color: tr
 :root[data-theme="dark"] .chart-tip { background: #1A2025; box-shadow: 0 0 0 1px var(--border-strong), 0 12px 32px -8px rgba(0, 0, 0, .7); }
 :root[data-theme="dark"] .build-option.rec { background: linear-gradient(180deg, rgba(109, 77, 242, .16) 0%, var(--surface) 55%); }
 :root[data-theme="dark"] .bo-radio { background: var(--surface-2); }
-:root[data-theme="dark"] .bo-credits { color: #B9A8FF; }
 :root[data-theme="dark"] .sk { background-image: linear-gradient(90deg, #161C20 0%, #20272D 50%, #161C20 100%); }
 
 /* audit log: the change pills and role badge on dark surfaces */

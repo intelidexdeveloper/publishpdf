@@ -171,6 +171,8 @@ def limit_source(s, ctx, src):
     build, locked = cut(storage.get(ctx, source_key(src.sha256)), pages)
     out = store_source(s, ctx, build, src.original_filename)
     storage.put(ctx, locked_key(out.sha256), locked, "application/pdf")
+    from app import estimates
+    estimates.carry_over(ctx, src.sha256, out.sha256, pages)
     return out
 
 

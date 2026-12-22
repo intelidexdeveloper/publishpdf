@@ -9,9 +9,12 @@ progress screen takes over once the build starts.
 
 from __future__ import annotations
 
+import logging
 import statistics
 from datetime import datetime, timedelta, timezone
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 # seconds: (start-up, per page) for each stage, when the workspace has no history yet
 DEFAULTS: dict[str, tuple[float, float]] = {
@@ -82,11 +85,10 @@ def label(seconds: float) -> str:
 
 # ------------------------------------------------------------------ credits
 
-# How many of the workspace's pages (AI credits, shown as pages: app.plans) a build uses is what
-# its AI work really cost, so a dense PDF uses more than a light one. Before a build we say about
-# how much, from what this workspace's recent PDFs really used per page (the middle half of them,
-# so the range is honest without one odd PDF stretching it); with too few of its own, the typical
-# rate (plans.CREDITS_PER_PAGE) give or take a quarter.
+# How many AI credits a build uses is what its AI work really cost, so a dense PDF uses more than a
+# light one. Before a build we say about how many, from what this workspace's recent PDFs really used
+# per page (the middle half of them, so the range is honest without one odd PDF stretching it); with
+# too few of its own, the typical rate (plans.CREDITS_PER_PAGE) give or take a quarter.
 CREDIT_HISTORY_DAYS = 90
 CREDIT_SPREAD = 0.25
 
@@ -109,19 +111,82 @@ def _credits_per_page_history(s) -> list[float]:
 
 
 def credits(s, page_count: int) -> dict[str, Any]:
-    """{"low", "high"} credits and {"pages_low", "pages_high"} as pages, plus "label" ("About
-    55–70 pages") and "basis" ("history" or "typical"): what building a PDF this long will use."""
+    """{"low", "high"} AI credits, plus "label" ("About 60\u201375 credits") and "basis" ("history" or
+    "typical"): what building a PDF this long will use."""
     from app import plans
     n = max(1, page_count)
     per = _credits_per_page_history(s) if s is not None else []
     if len(per) >= MIN_SAMPLES:
-        q = statistics.quantiles(per, n=4, method="inclusive") if len(per) > 1 else [per[0]] * 3
+        q = statistics.quantiles(per, n=4, method="inclusive")
         lo_rate, hi_rate, basis = q[0], q[2], "history"
     else:
         rate = plans.CREDITS_PER_PAGE
         lo_rate, hi_rate, basis = rate * (1 - CREDIT_SPREAD), rate * (1 + CREDIT_SPREAD), "typical"
     low, high = max(1, round(lo_rate * n)), max(1, round(hi_rate * n))
-    p_lo, p_hi = plans.pages_for(low), plans.pages_for(high)
-    return {"low": low, "high": high, "pages_low": p_lo, "pages_high": p_hi, "basis": basis,
-            "label": f"About {p_lo:,} page{'s' if p_lo != 1 else ''}" if p_lo == p_hi
-            else f"About {p_lo:,}–{p_hi:,} pages"}
+    return {"low": low, "high": high, "basis": basis,
+            "label": f"About {low:,} credit{'s' if low != 1 else ''}" if low == high else f"About {low:,}\u2013{high:,} credits"}
+
+
+# ------------------------------------------------------------------ the same PDF, the same estimate
+
+# Estimates learn from recent builds, so worked out afresh they change after every build: the same
+# PDF uploaded twice said two different times. So a PDF's estimate is worked out once, on its first
+# upload to the workspace, and kept beside its other files; every screen then says that one.
+_KEPT: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def _kept_key(sha: str, pages: int) -> str:
+    return f"estimates/v1/{sha}-{pages}.json"
+
+
+def _kept(ctx, sha: str, pages: int) -> dict[str, Any] | None:
+    import json
+
+    from app import storage
+    key = _kept_key(sha, pages)
+    memo = (str(ctx.tenant_id), key)
+    if memo not in _KEPT:
+        try:
+            if not storage.exists(ctx, key):
+                return None
+            found = json.loads(storage.get(ctx, key))
+            if not found["times"]["web"]["seconds"] or not found["times"]["exact"]["seconds"] or not found["credits"]["label"]:
+                return None
+        except Exception:  # noqa: BLE001 - unreadable: worked out again
+            return None
+        _remember(memo, found)
+    return _KEPT[memo]
+
+
+def _remember(memo: tuple[str, str], value: dict[str, Any]) -> None:
+    if len(_KEPT) > 2000:
+        _KEPT.clear()
+    _KEPT[memo] = value
+
+
+def _keep(ctx, sha: str, pages: int, value: dict[str, Any]) -> None:
+    import json
+
+    from app import storage
+    key = _kept_key(sha, pages)
+    _remember((str(ctx.tenant_id), key), value)
+    try:
+        storage.put(ctx, key, json.dumps(value).encode(), "application/json")
+    except Exception:  # noqa: BLE001 - an estimate must never stop an upload
+        log.exception("couldn't keep a PDF's estimate")
+
+
+def for_pdf(s, ctx, sha: str, pages: int) -> dict[str, Any]:
+    """{"times": {"web", "exact"}, "credits"} for reading and building this PDF: the same every time."""
+    found = _kept(ctx, sha, pages)
+    if found is None:
+        found = {"times": {e: estimate(s, pages, edition=e) for e in ("web", "exact")}, "credits": credits(s, pages)}
+        _keep(ctx, sha, pages, found)
+    return found
+
+
+def carry_over(ctx, from_sha: str, to_sha: str, pages: int) -> None:
+    """A free trial builds a shorter copy of the PDF (app.trial): it keeps the estimate already shown."""
+    found = _kept(ctx, from_sha, pages)
+    if found is not None:
+        _keep(ctx, to_sha, pages, found)

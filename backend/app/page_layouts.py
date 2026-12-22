@@ -164,7 +164,7 @@ def layouts_for(ctx: Context, version_id: uuid.UUID | None, sha: str, schema: di
         log.warning("AI layout: %d page(s) still to lay out need about %.1f credits; this render may spend %.1f. "
                     "The whole report uses the built-in layout.", len(todo), need, budget)
         note.update(status="over_budget", ai_pages=[], need_credits=round(need, 2), budget_credits=round(budget, 2),
-                    reason="not enough pages left in the allowance for every page")
+                    reason="not enough AI credits left for every page")
         return {}
 
     transport = ai_check.transport()

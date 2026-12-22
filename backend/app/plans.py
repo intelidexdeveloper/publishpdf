@@ -19,9 +19,10 @@ from typing import Any
 
 DEFAULT_PLAN = "free"          # new workspaces start here
 
-# What customers see: pages, not AI credits. Allowances, prices and payments stay in credits; any
-# amount of credits shown to a customer is the pages it buys at the typical rate, measured on 23
-# real 30-page PDFs (a median of 34 credits). frontend/src/allowance.ts uses the same rate.
+# A plan (and a pack) comes with AI credits and with PDF pages: the pages its credits typically
+# cover, measured on 23 real 30-page PDFs (a median of 34 credits). PDFs then count the pages they
+# really have (app.page_meter), and AI work the credits it really costs (app.ai_usage).
+# frontend/src/allowance.ts uses the same rate.
 CREDITS_PER_PAGE = 10 / 9
 
 
@@ -34,21 +35,20 @@ def pages_for(credits: float) -> int:
     return max(1 if credits > 0 else 0, int(round(p)))
 
 
-def pages_text(credits: float) -> str:
-    """"about 450 pages" ("no pages" for none)."""
-    n = pages_for(credits)
-    return "no pages" if n == 0 else f"about {n:,} page{'' if n == 1 else 's'}"
+def credits_text(credits: int) -> str:
+    """"1,200 AI credits"."""
+    return f"{credits:,} AI credit{'' if credits == 1 else 's'}"
 
 
 # Names, blurbs and features say what the public pricing page says (frontend/src/pricing.ts).
 PLANS: list[dict[str, Any]] = [
     {"key": "free", "name": "Free", "price_inr_month": 0, "credits": 50,
      "blurb": "Try AI layout on a few PDFs a month.",
-     "features": ["Unlimited PDFs built without AI", "All nine figure checks", "About 45 pages a month with AI"]},
+     "features": ["All nine figure checks", "45 pages and 50 AI credits a month"]},
     {"key": "starter", "name": "Starter", "credits": 500,
      "blurb": "Share brochures, guides and reports as pages on your own site.",
      "features": ["Every page of every project converted", "Your own domain", "Exact PDF look or web page",
-                  "Buy extra pages whenever you need them"]},
+                  "Buy extra pages and AI credits whenever you need them"]},
     {"key": "pro", "name": "Pro", "credits": 2000,
      "blurb": "Long PDFs and regular publishing, such as catalogues and annual reports.",
      "features": ["Everything in Starter", "Full AI build on projects over 100 pages",
@@ -181,11 +181,12 @@ def state(ctx) -> dict[str, Any]:
     """The workspace's plan, its allowance this month and any upgrade it asked for."""
     from sqlalchemy import text
 
-    from app import ai_usage, build_modes, db, trial
+    from app import ai_usage, build_modes, db, page_meter, trial
     from app.config import get_settings
     a = ai_usage.allowance(ctx)                     # ends a paid month that is over first
     with db.session(ctx) as s:
         trial_state = trial.status(s, ctx.require_tenant())
+        pages = page_meter.state(s, ctx.require_tenant())
         row = s.execute(text("""SELECT plan, plan_requested, plan_requested_at, plan_paid_through, plan_cancelled_at,
                                        plan_next, plan_next_paid_through,
                                        date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS month_start
@@ -214,12 +215,13 @@ def state(ctx) -> dict[str, Any]:
             "paid_through": row.plan_paid_through.isoformat() if row.plan_paid_through else None,
             "cancelled_at": row.plan_cancelled_at.isoformat() if row.plan_cancelled_at else None,
             "month_start": month_start.isoformat(), "renews_on": renews.isoformat(),
-            "allowance": a, "credit_usd": cfg.ai_credit_usd,
-            # Each limit the plan sets, with what is used of it and when it starts again.
+            # The two allowances: AI credits, and PDF pages (app.page_meter).
+            "allowance": a, "pages": pages, "credit_usd": cfg.ai_credit_usd,
+            # The AI credit limit, with what is used of it and when it starts again.
             "limits": [] if a["limit"] is None else [
-                {"key": "trial_credits", "name": "Free trial pages", "limit": a["limit"], "used": a["used"],
+                {"key": "trial_credits", "name": "Free trial AI credits", "limit": a["limit"], "used": a["used"],
                  "remaining": a["remaining"], "resets_at": None} if trial_state else
-                {"key": "monthly_credits", "name": "Monthly pages", "limit": a["limit"], "used": a["used"],
+                {"key": "monthly_credits", "name": "Monthly AI credits", "limit": a["limit"], "used": a["used"],
                  "remaining": a["remaining"], "resets_at": renews.isoformat()}],
             "trial": trial_state,
             "reference_pages": REFERENCE_PAGES, "build_credits": build,

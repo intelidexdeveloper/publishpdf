@@ -85,7 +85,29 @@ def test_the_upload_screen_gets_a_credit_estimate(admin_client):
     r = client.post(f"/api/tenants/{t.id}/reports/inspect", files={"file": ("a.pdf", data, "application/pdf")})
     assert r.status_code == 200, r.text
     est = r.json()["credit_estimate"]
-    assert est["low"] <= est["high"] and est["pages_low"] >= 1
+    assert 1 <= est["low"] <= est["high"] and est["label"].endswith("credits")
+
+
+def test_the_same_pdf_always_gets_the_same_estimate(admin_client, monkeypatch):
+    # Estimates learn from recent builds; the same PDF must not say a new time after each one.
+    client, t, _ = admin_client
+    from tests.test_pipeline_e2e import CORPUS
+    data = (CORPUS / "acme_q2fy26_results.pdf").read_bytes()
+
+    def ask():
+        r = client.post(f"/api/tenants/{t.id}/reports/inspect", files={"file": ("a.pdf", data, "application/pdf")})
+        assert r.status_code == 200, r.text
+        return r.json()["estimates"], r.json()["credit_estimate"]
+
+    first = ask()
+    monkeypatch.setattr(estimates, "_per_page_history", lambda *a, **k: 90.0)      # builds got much slower
+    monkeypatch.setattr(estimates, "_credits_per_page_history", lambda s: [9.0, 9.0, 9.0])
+    assert ask() == first
+    monkeypatch.setattr(estimates, "_KEPT", {})                                    # another server process
+    assert ask() == first
+    vid = upload(client, t, "acme_q2fy26_results.pdf")
+    v = client.get(f"/api/tenants/{t.id}/reports/{vid['report_id']}/versions/{vid['version']['id']}").json()
+    assert v["status"] == "processing" and v["estimate_seconds"] == first[0][v["edition"]]["seconds"]
 
 
 # ------------------------------------------------------------------ Edit a copy, asked twice

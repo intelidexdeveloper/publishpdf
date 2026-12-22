@@ -17,7 +17,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import defer
 
-from app import audit, db, storage, trial
+from app import audit, db, page_meter, storage, trial
 from app.api.deps import require
 from app.api.tenant_routes import job_json
 from app.config import get_settings
@@ -164,6 +164,7 @@ async def upload(file: UploadFile = File(...), company_name: str = Form(...), re
     try:
         with db.session(ctx) as s:
             trial.check_upload(s, ctx)          # the free trial's days and daily PDFs
+        page_meter.check_upload(ctx)            # some of the plan's pages and AI credits left
         # create_upload checks the file (store_source): an empty file, a renamed text file, a
         # damaged or locked PDF each get their own message from there.
         with db.session(ctx) as s:
@@ -194,6 +195,7 @@ def upload_url(body: UploadUrlIn, ctx: Context = Depends(require("report.upload"
     try:
         with db.session(ctx) as s:
             trial.check_upload(s, ctx)          # asked to upgrade before the file is even sent
+        page_meter.check_upload(ctx)
     except ReportError as e:
         raise _err(e) from e
     key = f"incoming/{uuid.uuid4().hex}.pdf"
@@ -269,9 +271,12 @@ async def inspect(file: UploadFile | None = File(None), incoming: str | None = F
             # how long reading, building and checking it will take, in each look (said before Start)
             from app import estimates
             pages = min(src.page_count or 1, trial_state["pages"]) if trial_state else (src.page_count or 1)
-            out["estimates"] = {e: estimates.estimate(s, pages, edition=e) for e in ("web", "exact")}
-            # and about how much of the workspace's allowance it will use (what similar PDFs used)
-            out["credit_estimate"] = estimates.credits(s, pages)
+            # and about how many AI credits it will use; the same PDF always gets the same answer
+            est = estimates.for_pdf(s, ctx, src.sha256, pages)
+            out["estimates"], out["credit_estimate"] = est["times"], est["credits"]
+            # the pages it will count (all it has; a trial's first ones), and what the plan has left
+            out["pages"] = {"needed": pages, **page_meter.state(s, ctx.require_tenant())}
+        page_meter.check_upload(ctx, pages)         # said now, not after its details are filled in
     except ReportError as e:
         raise _err(e) from e
     finally:
@@ -387,6 +392,9 @@ def create_from_source(body: CreateIn, ctx: Context = Depends(require("report.up
     from app.models import SourceFile
     try:
         with db.session(ctx) as s:
+            trial.check_upload(s, ctx)
+        page_meter.check_upload(ctx)                # (create_version counts the PDF's own pages)
+        with db.session(ctx) as s:
             src = s.get(SourceFile, body.source_file_id)
             if src is None:
                 raise HTTPException(404, "Upload not found. Upload the PDF again.")
@@ -446,8 +454,8 @@ def _check_build_estimate(mode: str, page_count: int, credits_shown: int | None)
     from app import build_modes
     current = build_modes.max_credits(mode, page_count)
     if credits_shown != current:
-        from app.plans import pages_text
-        raise HTTPException(409, f"The estimate for this option is now up to {pages_text(current)} of your allowance. "
+        from app.plans import credits_text
+        raise HTTPException(409, f"The estimate for this option is now up to {credits_text(current)}. "
                                  "Check it and start again.")
 
 
@@ -714,8 +722,11 @@ def get_version(report_id: uuid.UUID, version_id: uuid.UUID, ctx: Context = Depe
         from app import estimates
         with db.session(ctx) as s:
             n = s.scalar(select(SourceFile.page_count).where(SourceFile.id == v.source_file_id)) or 1
-            what = "read" if any(j.kind == "pipeline.extract" for j in _current_run(jobs)) else "rebuild"
-            out["estimate_seconds"] = estimates.estimate(s, n, edition=edition_of(s, v.id), what=what)["seconds"]
+            edition = edition_of(s, v.id)
+            if any(j.kind == "pipeline.extract" for j in _current_run(jobs)):
+                out["estimate_seconds"] = estimates.for_pdf(s, ctx, v.source_sha256, n)["times"][edition]["seconds"]
+            else:
+                out["estimate_seconds"] = estimates.estimate(s, n, edition=edition, what="rebuild")["seconds"]
     return out
 
 
@@ -927,8 +938,8 @@ def ai_check_start(report_id: uuid.UUID, version_id: uuid.UUID, body: AiCheckIn,
         if not fids:
             raise HTTPException(409, "There are no flagged figures for the AI to check.")
         if est["credits"] != body.credits_shown:
-            from app.plans import pages_text
-            raise HTTPException(409, f"The estimate has changed to {pages_text(est['credits'])} of your allowance. "
+            from app.plans import credits_text
+            raise HTTPException(409, f"The estimate has changed to {credits_text(est['credits'])}. "
                                      "Review it and confirm again.")
         try:
             ai_usage.check(ctx, est["credits"])

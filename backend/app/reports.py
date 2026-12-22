@@ -803,6 +803,8 @@ def create_version(s: Session, ctx: Context, src: SourceFile, raw_meta: dict[str
                       build_mode=build_mode, landing=landing, edition=edition)
     s.add(v)
     s.flush()
+    from app import page_meter
+    page_meter.charge(s, ctx, v.id, src.page_count or 1)      # refused when the plan has too few pages left
     audit.record(s, ctx, "report.uploaded", target_type="report_version", target_id=v.id,
                  after={"report_id": str(report.id), "version": version_no, "sha256": src.sha256, "build_mode": build_mode,
                         "landing": landing, "edition": edition or "web", "filename": src.original_filename, **{k: meta[k] for k in meta}})

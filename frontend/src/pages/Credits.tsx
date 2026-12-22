@@ -8,7 +8,7 @@ import Usage from "../components/Usage";
 import { type Order, payOrder } from "../checkout";
 import { ReportLink, useTenantId } from "../workspace";
 import { IconCheck } from "../components/Icons";
-import { pagesFor } from "../allowance";
+import { creditsN, pagesFor, pagesN } from "../allowance";
 import { PlanLimits } from "../components/PlanLimits";
 import { planCopy } from "../pricing";
 
@@ -36,6 +36,8 @@ export interface PlanState {
   paid_through: string | null; cancelled_at: string | null; month_start: string; renews_on: string; credit_usd: number;
   reference_pages: number; build_credits: number; payments_ready: boolean;
   allowance: { limit: number | null; used: number; remaining: number | null; balance: number; available: number | null };
+  /** PDF pages this month (backend/app/page_meter.py): each PDF uses the pages it has. `added`: bought ones left. */
+  pages?: { limit: number | null; used: number; remaining: number | null; added: number; available: number | null };
   limits: PlanLimit[]; plans: Plan[];
   /** The free trial (backend/app/trial.py), or null on a paid plan. */
   trial?: TrialState | null;
@@ -147,10 +149,10 @@ type Notice = { kind: "info" | "ok" | "bad"; body: ReactNode } | null;
 function cardCopy(p: Plan, trial: TrialState | null | undefined) {
   const site = planCopy(trial ? { days: trial.days, dailyPdfs: trial.daily_pdfs, pages: trial.pages, credits: trial.credits } : undefined)
     .find((c) => c.key === p.key && (p.key !== "free" || p.trial));
-  // Kept in AI credits, shown as pages (../allowance.ts). A plan the website describes shows its
-  // projects and pages (PlanLimits); one it doesn't keeps a line of its own.
-  const credits = p.credits === null ? "Pages set for you"
-    : p.trial ? `About ${pagesFor(p.credits).toLocaleString()} pages for the trial` : `About ${pagesFor(p.credits).toLocaleString()} pages a month`;
+  // A plan the website describes shows its projects, pages and AI credits (PlanLimits); one it
+  // doesn't keeps a line of its own.
+  const credits = p.credits === null ? "Pages and AI credits set for you"
+    : `${pagesN(pagesFor(p.credits))} and ${creditsN(p.credits)} a month`;
   return {
     name: site?.name ?? p.name, blurb: site?.blurb ?? p.blurb, features: site?.features ?? p.features, credits,
     limits: site ? { projects: site.projects, pages: site.pages, note: site.note } : null, popular: !!site?.popular, cta: site?.cta ?? `Choose ${p.name}`,
@@ -196,9 +198,9 @@ export function ChangePlanCard({ tenantId, data, isAdmin }: { tenantId: string; 
         const booked = out.plan_state.next;
         setNotice({ kind: "ok", body: booked && booked.plan === plan.key ? <>
           <strong>Payment received. {booked.name} starts on {utcDay(booked.starts_at)}.</strong><br />You keep {out.plan_state.plan_info?.name} and its
-          pages until then. Payment ID <code>{p?.payment_id}</code>.
+          allowance until then. Payment ID <code>{p?.payment_id}</code>.
         </> : <>
-          <strong>Payment received. You're on {p?.plan_name}.</strong><br />About {pagesFor(p?.credits ?? 0).toLocaleString()} pages a month are ready to use now.
+          <strong>Payment received. You're on {p?.plan_name}.</strong><br />{pagesN(pagesFor(p?.credits ?? 0))} and {creditsN(p?.credits ?? 0)} a month are ready to use now.
           {p?.paid_through && <> Paid through {utcDay(p.paid_through)}.</>} Payment ID <code>{p?.payment_id}</code>.
         </> });
         refresh();

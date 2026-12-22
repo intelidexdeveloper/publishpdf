@@ -7,7 +7,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, EmailStr, Field
 
-from app import billing, payments, plans
+from app import billing, page_meter, payments, plans
 from app.api.deps import require
 from app.tenancy import Context
 
@@ -37,6 +37,13 @@ def get_credit_history(limit: int = Query(20, ge=1, le=200), offset: int = Query
                        ctx: Context = Depends(require("report.view"))) -> dict:
     """Each AI request that used bought credits, newest first."""
     return billing.credit_history(ctx, limit=limit, offset=offset)
+
+
+@router.get("/pages/history")
+def get_page_history(limit: int = Query(20, ge=1, le=200), offset: int = Query(0, ge=0),
+                     ctx: Context = Depends(require("report.view"))) -> dict:
+    """Each PDF that counted against the plan's pages, newest first."""
+    return page_meter.history(ctx, limit=limit, offset=offset)
 
 
 class PackIn(BaseModel):

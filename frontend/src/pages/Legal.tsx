@@ -35,7 +35,7 @@ function Terms() {
         <li><strong>Prices.</strong> Prices are shown on the <Link to="/pricing">pricing page</Link> in US dollars and, beneath each, in Indian rupees. Payments are currently taken in Indian rupees only, at the rupee price shown. The price shown is the price charged: nothing is added at checkout. Taxes in other countries are the customer's to account for.</li>
         <li><strong>Payment.</strong> Payments are taken by our payment partner, Razorpay, by card, UPI, net banking or another method Razorpay offers. We never see or store your full card number.</li>
         <li><strong>Billing periods.</strong> A monthly plan is paid one month at a time; a yearly plan is paid once a year at the price of {YEAR_BILLED_MONTHS} months. Nothing is charged automatically: to continue after a period ends you pay for the next one.</li>
-        <li><strong>Allowance.</strong> Each plan includes a number of pages a month. Unused monthly pages do not carry over. Pages bought as a top-up do not expire and are used after the month's pages.</li>
+        <li><strong>Allowance.</strong> Each plan includes a number of PDF pages and AI credits a month. Each PDF you upload uses the pages it has, and the AI work on it uses AI credits. What you don't use in a month does not carry over. Pages and AI credits bought as a top-up do not expire and are used after the month's own.</li>
         <li><strong>Price changes.</strong> We may change prices for future periods. A period you have already paid for keeps its price.</li>
         <li>Cancellation and refunds are covered by our {to("refunds")}.</li>
       </ul>

@@ -4,12 +4,12 @@ import { useSearchParams } from "react-router-dom";
 import { api, put, useTenantRole } from "../api";
 import { useMe } from "../App";
 import {
-  BillingPage, BuyCreditsDialog, CreditMeter, type CreditsState, PlansDialog, Row, Section, shortDate, Stat, Toggle,
+  BillingPage, BuyCreditsDialog, CreditMeter, type CreditsState, PageMeter, PlansDialog, Row, Section, shortDate, Stat, Toggle,
 } from "../components/BillingUi";
 import { IconCard, IconChart, IconDocument, IconGauge, IconLayers, IconShield, IconSparkle } from "../components/Icons";
 import { Button, SkeletonRows } from "../components/Spinner";
 import Usage from "../components/Usage";
-import { CREDITS_PER_PAGE, pagesFor } from "../allowance";
+import { creditsN, pagesFor, pagesN } from "../allowance";
 import { inr, type PlanState, utcDay } from "./Credits";
 import { ReportLink, useTenantId } from "../workspace";
 
@@ -18,9 +18,13 @@ interface CreditUse {
   report: string | null; report_id: string | null;
 }
 
-/** Usage: the plan, its limits, added pages (with automatic reload) and where they went; the
- * Analytics tab is AI use over time by feature, PDF or model. Kept in AI credits, shown as pages
- * (../allowance.ts). */
+interface PageUse {
+  at: string; pages: number; from_added: number; version_no: number | null; report: string | null; report_id: string | null;
+}
+
+/** Usage: the plan and its two allowances, PDF pages and AI credits; top-ups (with automatic
+ * reload); the PDFs that used the pages and the AI work that used added credits. The Analytics tab
+ * is AI use over time by feature, PDF or model. */
 export default function UsagePage() {
   const tenantId = useTenantId();
   const [params, setParams] = useSearchParams();
@@ -67,32 +71,63 @@ function Overview({ tenantId, plan, planError }: { tenantId: string; plan: PlanS
   const credits = useQuery({ queryKey: ["credits", tenantId], queryFn: () => api<CreditsState>(`${base}/credits`) });
   const history = useQuery({ queryKey: ["credit-history", tenantId],
     queryFn: () => api<{ total: number; items: CreditUse[] }>(`${base}/credits/history?limit=20`) });
+  const pages = useQuery({ queryKey: ["page-history", tenantId],
+    queryFn: () => api<{ total: number; items: PageUse[] }>(`${base}/pages/history?limit=20`) });
   const [dialog, setDialog] = useState<"plans" | "buy" | null>(null);
   return (
     <>
-      <div className="bp-stats" aria-label="Summary">
+      <div className="bp-stats four" aria-label="Summary">
         {planError ? <p className="error small">{planError}</p> : !plan ? <><div className="bp-stat"><SkeletonRows rows={2} label="Loading your plan" /></div><div className="bp-stat" /></> : (
           <>
             <Stat icon={<IconLayers />} label="Your plan" value={plan.plan_info?.name ?? "Custom plan"} sub={planLine(plan)}
               foot={<button type="button" className="secondary pill sm" onClick={() => setDialog("plans")}>{plan.trial ? "Choose a plan" : "Change plan"}</button>} />
+            <PageMeter plan={plan} onPlans={() => setDialog("plans")} onBuy={isAdmin ? () => setDialog("buy") : undefined} />
             <CreditMeter plan={plan} onPlans={() => setDialog("plans")} onBuy={isAdmin ? () => setDialog("buy") : undefined} />
           </>
         )}
-        {credits.isError ? <p className="error small">{credits.error.message}</p> : !credits.data ? <div className="bp-stat"><SkeletonRows rows={2} label="Loading added pages" /></div> : (
-          <Stat icon={<IconCard />} label="Added pages" value={pagesFor(credits.data.balance).toLocaleString()} unit="pages"
-            sub="Used after your plan's pages. They never expire."
-            foot={isAdmin && <button type="button" className="secondary pill sm" onClick={() => setDialog("buy")}>Add pages</button>} />
+        {credits.isError ? <p className="error small">{credits.error.message}</p> : !credits.data ? <div className="bp-stat"><SkeletonRows rows={2} label="Loading top-ups" /></div> : (
+          <Stat icon={<IconCard />} label="Top-ups left" value={(credits.data.pages ?? 0).toLocaleString()} unit="pages"
+            sub={`+ ${creditsN(credits.data.balance)}. Used after your plan's own; they never expire.`}
+            foot={isAdmin && <button type="button" className="secondary pill sm" onClick={() => setDialog("buy")}>Top up</button>} />
         )}
       </div>
 
-      <Section title="Added pages used" icon={<IconGauge size={17} />} sub="AI work paid for with pages you added, newest first"
+      <Section title="Pages used" icon={<IconDocument size={17} />} sub="Each PDF you uploaded and the pages it used, newest first"
+        action={(pages.data?.total ?? 0) > 0 && <span className="bp-count">{pages.data!.total.toLocaleString()}</span>}>
+        {pages.isError ? <p className="error small">{pages.error.message}</p> : !pages.data ? <SkeletonRows rows={3} label="Loading pages used" />
+          : pages.data.items.length === 0 ? (
+            <div className="bp-empty">
+              <span className="bp-empty-icon" aria-hidden><IconDocument size={22} /></span>
+              <strong>No pages used yet</strong>
+              <span className="muted small">When you upload a PDF, it shows up here with the number of pages it used.</span>
+            </div>
+          ) : (
+            <ul className="bp-list bp-uses">
+              {pages.data.items.map((h, i) => (
+                <li key={i} className="bp-row">
+                  <span className="bp-row-icon" aria-hidden><IconDocument size={16} /></span>
+                  <div className="bp-row-main">
+                    <div className="bp-row-label">{h.report && h.report_id ? <ReportLink tenantId={tenantId} reportId={h.report_id}>{h.report}</ReportLink> : h.report ?? "A deleted PDF"}</div>
+                    <div className="bp-row-detail muted">{shortDate(h.at)}{(h.version_no ?? 1) > 1 && ` · version ${h.version_no}`}{h.report && !h.report_id && " · deleted"}</div>
+                  </div>
+                  <div className="bp-row-action bp-use-n">
+                    <span className="bp-num">{pagesN(h.pages)}</span>
+                    {h.from_added > 0 && <span className="muted small">{h.from_added.toLocaleString()} from top-ups</span>}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+      </Section>
+
+      <Section title="Added AI credits used" icon={<IconGauge size={17} />} sub="AI work paid for with credits you added, newest first"
         action={(history.data?.total ?? 0) > 0 && <span className="bp-count">{history.data!.total.toLocaleString()}</span>}>
-        {history.isError ? <p className="error small">{history.error.message}</p> : !history.data ? <SkeletonRows rows={3} label="Loading added pages used" />
+        {history.isError ? <p className="error small">{history.error.message}</p> : !history.data ? <SkeletonRows rows={3} label="Loading added credits used" />
           : history.data.items.length === 0 ? (
             <div className="bp-empty">
               <span className="bp-empty-icon" aria-hidden><IconGauge size={22} /></span>
-              <strong>No added pages used yet</strong>
-              <span className="muted small">When a PDF is built with AI after your plan's pages run out, each use shows up here.</span>
+              <strong>No added credits used yet</strong>
+              <span className="muted small">When AI work runs after your plan's credits run out, each use shows up here.</span>
             </div>
           ) : (
             <ul className="bp-list bp-uses">
@@ -106,8 +141,8 @@ function Overview({ tenantId, plan, planError }: { tenantId: string; plan: PlanS
                     </div>
                   </div>
                   <div className="bp-row-action bp-use-n">
-                    <span className="bp-num">−{(h.credits / CREDITS_PER_PAGE).toFixed(1)}</span>
-                    <span className="muted small">about {pagesFor(h.balance_after).toLocaleString()} pages left</span>
+                    <span className="bp-num">−{h.credits.toFixed(1)}</span>
+                    <span className="muted small">{creditsN(h.balance_after)} left</span>
                   </div>
                 </li>
               ))}
@@ -119,13 +154,12 @@ function Overview({ tenantId, plan, planError }: { tenantId: string; plan: PlanS
         <Section title="Automatic reload" sub="Top up before you run out">
           {credits.data ? <AutoReloadRow tenantId={tenantId} data={credits.data} isAdmin={isAdmin} /> : <SkeletonRows rows={1} label="Loading automatic reload" />}
         </Section>
-        <Section title="How pages are counted">
+        <Section title="How it's counted">
           <ol className="bp-steps">
-            <li><strong>Your plan's pages first.</strong> <span className="muted">{plan?.trial ? "The trial's pages last for the whole trial." : "They start again each month."}</span></li>
-            <li><strong>Then pages you added.</strong> <span className="muted">They keep AI layout, AI checks and AI reading going once your plan's pages run out.</span></li>
-            <li><strong>Light pages count for less.</strong> <span className="muted">Dense tables count for more, and the figure checks never count. Every upload shows the most it can use before it runs.</span></li>
+            <li><strong>Pages are your PDF's pages.</strong> <span className="muted">A 50-page PDF uses 50. Changing its design, building it again or a build that fails uses none.</span></li>
+            <li><strong>AI credits are for the AI's work.</strong> <span className="muted">Dense tables need more than light pages. Every upload shows an estimate before it runs.</span></li>
+            <li><strong>Your plan's first, then top-ups.</strong> <span className="muted">{plan?.trial ? "The trial's last for the whole trial." : "Your plan's start again each month."} A new PDF needs both pages and credits.</span></li>
           </ol>
-          {plan && <p className="bp-foot-note muted small">A {plan.reference_pages}-page PDF uses at most about {pagesFor(plan.build_credits).toLocaleString()} pages for its AI layout.</p>}
         </Section>
       </div>
 
@@ -141,34 +175,32 @@ function AutoReloadRow({ tenantId, data, isAdmin }: { tenantId: string; data: Cr
   const qc = useQueryClient();
   const a = data.auto_reload;
   const [open, setOpen] = useState(false);                 // switched on here, not saved yet
-  // Shown and typed as pages; saved as credits, the unit the reload is kept in.
-  const [below, setBelow] = useState(a.below === null ? "" : String(Math.round(a.below / CREDITS_PER_PAGE)));
+  const [below, setBelow] = useState(a.below === null ? "" : String(a.below));
   const [pack, setPack] = useState<number | null>(a.pack ?? data.packs[0]?.credits ?? null);
   const save = useMutation({
     mutationFn: (body: { enabled: boolean; below: number | null; pack: number | null }) =>
       put<CreditsState>(`/api/tenants/${tenantId}/credits/auto-reload`, body),
     onSuccess: (out) => { qc.setQueryData(["credits", tenantId], out); setOpen(false); },
   });
-  const pages = below.trim() === "" ? Number.NaN : Number(below);
-  const n = Math.round(pages * CREDITS_PER_PAGE);
-  const valid = Number.isInteger(pages) && pages >= 0 && pack !== null;
+  const n = below.trim() === "" ? Number.NaN : Number(below);
+  const valid = Number.isInteger(n) && n >= 0 && pack !== null;
   const on = a.enabled || open;
-  const unsaved = open || (a.enabled && (a.below === null || pages !== Math.round(a.below / CREDITS_PER_PAGE) || pack !== a.pack));
+  const unsaved = open || (a.enabled && (n !== a.below || pack !== a.pack));
   return (
     <div className="bp-reload">
       <Row label={<strong>{on ? "On" : "Off"}</strong>}
-        detail="Automatically add pages when your added pages drop below the minimum you set"
+        detail="Automatically top up when your added AI credits drop below the minimum you set"
         action={<Toggle label="Automatic reload" on={on} disabled={!isAdmin || save.isPending || data.packs.length === 0}
           onChange={(v) => { if (v) setOpen(true); else if (open) setOpen(false); else save.mutate({ enabled: false, below: a.below, pack: a.pack }); }} />} />
       {on && (
         <div className="bp-reload-set">
-          <label>When added pages drop below
+          <label>When added AI credits drop below
             <input type="number" min={0} step={1} inputMode="numeric" value={below} disabled={!isAdmin} placeholder="0"
-              onChange={(e) => setBelow(e.target.value)} aria-label="Minimum added pages" />
-            pages, add
+              onChange={(e) => setBelow(e.target.value)} aria-label="Minimum added AI credits" />
+            , add
           </label>
-          <select value={pack ?? ""} disabled={!isAdmin} onChange={(e) => setPack(Number(e.target.value))} aria-label="Pages to add">
-            {data.packs.map((p) => <option key={p.credits} value={p.credits}>about {pagesFor(p.credits).toLocaleString()} pages · {inr(p.price_inr)}</option>)}
+          <select value={pack ?? ""} disabled={!isAdmin} onChange={(e) => setPack(Number(e.target.value))} aria-label="Top-up to add">
+            {data.packs.map((p) => <option key={p.credits} value={p.credits}>{pagesN(pagesFor(p.credits))} + {creditsN(p.credits)} · {inr(p.price_inr)}</option>)}
           </select>
           {unsaved && isAdmin && (
             <Button className="primary pill" busy={save.isPending} busyLabel="Saving" disabled={!valid}

@@ -4,6 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { api, ApiError, isUpgradeNeeded, PERIOD_OPTIONS, post, REPORT_TYPE_LABEL, upload, type Report, type ReportType } from "../api";
 import { currencyError, samePeriodReports, unitError, unitSuggestions } from "../reportFields";
 import type { TrialState } from "../pages/Credits";
+import { pagesN } from "../allowance";
 import { UpgradeDialog } from "./BillingUi";
 import { IconCheck, IconClose, IconUpload } from "./Icons";
 import { Button, Spinner } from "./Spinner";
@@ -22,11 +23,13 @@ interface Inspected {
   trial?: TrialState | null;
   /** How long the whole build takes, in each look (backend/app/estimates.py). */
   estimates?: Record<"web" | "exact", { seconds: number; minutes: number; label: string }>;
-  /** About how much of the allowance it will use: what similar PDFs really used (backend/app/estimates.py). */
+  /** The pages it counts (backend/app/page_meter.py), and the plan's pages left (null: no limit). */
+  pages?: { needed: number; available: number | null };
+  /** About how many AI credits it will use: what similar PDFs really used (backend/app/estimates.py). */
   credit_estimate?: CreditEstimate;
 }
 
-export interface CreditEstimate { low: number; high: number; pages_low: number; pages_high: number; label: string; basis: "history" | "typical" }
+export interface CreditEstimate { low: number; high: number; label: string; basis: "history" | "typical" }
 
 export function Dropzone({ tenantId, compact = false }: { tenantId: string; compact?: boolean }) {
   const [over, setOver] = useState(false);
@@ -231,7 +234,8 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
         href: reportPath(ws, { id: r.report_id, slug: r.report_slug }),
       });
       await qc.invalidateQueries({ queryKey: ["reports", tenantId] });
-      void qc.invalidateQueries({ queryKey: ["plan", tenantId] });     // the trial's PDFs today
+      void qc.invalidateQueries({ queryKey: ["plan", tenantId] });     // the pages used, the trial's PDFs today
+      void qc.invalidateQueries({ queryKey: ["page-history", tenantId] });
       // the new version is the report's newest: its address has no ?version
       navigate(reportPath(ws, { id: r.report_id, slug: r.report_slug }));
     } catch (err) {
@@ -345,8 +349,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
                   <input type="radio" name="edition" value={o.key} checked={edition === o.key} onChange={() => setEdition(o.key)} />
                   <span className="bo-head"><span className="bo-radio" aria-hidden /><span className="bo-title">{o.title}</span></span>
                   <span className="bo-summary">{o.description}</span>
-                  {data.estimates?.[o.key] && <span className="bo-best">Takes {data.estimates[o.key].label.toLowerCase()}
-                    {data.credit_estimate ? ` · uses ${data.credit_estimate.label.toLowerCase()}` : ""}</span>}
+                  {data.estimates?.[o.key] && <span className="bo-best">Takes {data.estimates[o.key].label.toLowerCase()}</span>}
                 </label>
               ))}
             </div>
@@ -394,17 +397,16 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
               </div>
               {data.credit_estimate && (
                 <div className="ready-time">
-                  <span className="muted small">Pages it will use</span>
+                  <span className="muted small">AI credits it will use</span>
                   <strong>{data.credit_estimate.label}</strong>
-                  <span className="muted small">
-                    {data.credit_estimate.basis === "history" ? "Based on what your recent PDFs really used. " : "A typical PDF this long. "}
-                    Pages full of text and tables use more than light ones; you're only charged for what it really uses.
-                  </span>
+                  <span className="muted small">For the AI that reads and builds your page. You're charged only for what it really uses.</span>
                 </div>
               )}
             </div>
             <dl className="ready-summary">
-              <dt>PDF</dt><dd>{company} · {type ? REPORT_TYPE_LABEL[type as ReportType] : ""} · {fyCheck?.shown ?? fy}</dd>
+              <dt>PDF</dt><dd>{company} · {type ? REPORT_TYPE_LABEL[type as ReportType] : ""} · {fyCheck?.shown ?? fy} · {cut && trial
+                ? `first ${trial.pages} of ${data.page_count} pages` : `${data.page_count} page${data.page_count === 1 ? "" : "s"}`}</dd>
+              {data.pages && data.pages.available !== null && <><dt>Pages</dt><dd>Uses {pagesN(data.pages.needed)} of the {data.pages.available.toLocaleString()} you have left</dd></>}
               <dt>Look</dt><dd>{editionOpts.find((o) => o.key === edition)?.title} · {BUILD_MODE_LABEL[mode]}{landing && edition === "web" ? " · with an overview page" : ""}</dd>
               <dt>Design</dt><dd>{designName[design]}{design === "website" && siteUrl ? ` (${siteUrl})` : ""}</dd>
             </dl>

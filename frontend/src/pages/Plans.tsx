@@ -5,7 +5,7 @@ import { useMe } from "../App";
 import { BillingPage, BuyCreditsDialog, CreditMeter, type CreditsState, Row, Section, Stat } from "../components/BillingUi";
 import { IconCalendar, IconDocument, IconUpload } from "../components/Icons";
 import { SkeletonRows } from "../components/Spinner";
-import { pagesFor } from "../allowance";
+import { creditsN, pagesFor, pagesN } from "../allowance";
 import { ChangePlanCard, inr, type PlanState, type TrialState, utcDay } from "./Credits";
 import { useTenantId } from "../workspace";
 
@@ -29,17 +29,17 @@ export default function Plans() {
           <ChangePlanCard tenantId={tenantId} data={data} isAdmin={isAdmin} />
           {data.trial && !data.trial.ended && <TrialSection plan={data} trial={data.trial} />}
           <Section title="Top-ups">
-            {!isAdmin ? <p className="muted small bp-pad">Ask an admin of this workspace to add more pages.</p>
+            {!isAdmin ? <p className="muted small bp-pad">Ask an admin of this workspace to top up.</p>
               : !credits.data ? <SkeletonRows rows={1} label="Loading top-ups" /> : credits.data.packs.length === 0 ? (
                 <p className="muted small bp-pad">Top-ups aren't on sale yet.</p>
               ) : (
-                <Row label={<strong>Need more pages this month?</strong>}
-                  detail={`${credits.data.packs.map((p) => `About ${pagesFor(p.credits).toLocaleString()} for ${inr(p.price_inr)}`).join(" · ")}. They don't expire.`}
-                  action={<button type="button" className="secondary pill" onClick={() => setBuying(true)}>Add pages</button>} />
+                <Row label={<strong>Need more this month?</strong>}
+                  detail={`${credits.data.packs.map((p) => `${pagesN(pagesFor(p.credits))} + ${creditsN(p.credits)} for ${inr(p.price_inr)}`).join(" · ")}. They don't expire.`}
+                  action={<button type="button" className="secondary pill" onClick={() => setBuying(true)}>Top up</button>} />
               )}
           </Section>
           <p className="muted small plans-foot">
-            Prices are in rupees and charged monthly; nothing renews by itself. Building pages and all nine figure checks
+            Prices are in rupees and charged monthly; nothing renews by itself. All nine figure checks
             are free on every plan. <a href="/pricing" target="_blank" rel="noreferrer">See the pricing page</a>.
           </p>
         </>

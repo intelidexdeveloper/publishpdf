@@ -208,16 +208,15 @@ def _allowance(ctx: Context) -> tuple[dict[str, Any], bool]:
 def check(ctx: Context, credits_needed: int) -> None:
     a, on_trial = _allowance(ctx)
     if a["available"] is not None and credits_needed > a["available"]:
-        # Said in pages (app.plans.pages_text); the check itself is in credits.
-        from app.plans import pages_text
-        bought = f" and {pages_text(a['balance'])} you added" if a["balance"] else ""
+        from app.plans import credits_text
+        bought = f" and {a['balance']:,} you added" if a["balance"] else ""
         if on_trial:
             raise LimitReached(
-                f"This needs {pages_text(credits_needed)} of your allowance, but your free trial has "
-                f"{pages_text(a['remaining'])} left{bought}. Choose a plan to keep using AI.")
+                f"This needs {credits_text(credits_needed)}, but your free trial has "
+                f"{a['remaining']:,} left{bought}. Choose a plan to keep using AI.")
         raise LimitReached(
-            f"This needs {pages_text(credits_needed)} of your allowance, but your workspace has "
-            f"{pages_text(a['remaining'])} left this month{bought}. Add pages on Usage, choose a bigger plan, "
+            f"This needs {credits_text(credits_needed)}, but your workspace has "
+            f"{a['remaining']:,} left this month{bought}. Add credits on Usage, choose a bigger plan, "
             "or ask your PublishPDF contact to raise the limit.")
 
 

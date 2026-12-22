@@ -9,14 +9,15 @@ import { useMe } from "../App";
 import { workspacePath } from "../paths";
 import { useWorkspaceSlug } from "../workspace";
 import { type Order, payOrder } from "../checkout";
-import { pagesFor } from "../allowance";
+import { creditsN, pagesFor, pagesN } from "../allowance";
 import { ChangePlanCard, type Feature, inr, PAY_OFF, type PlanState, utcDay } from "../pages/Credits";
 import { IconClose, IconGauge, IconLock } from "./Icons";
 import { Button } from "./Spinner";
 
 export interface Pack { credits: number; price_inr: number; per_credit_inr: number }
 export interface AutoReload { enabled: boolean; below: number | null; pack: number | null; charging: boolean; note: string }
-export interface CreditsState { balance: number; packs: Pack[]; payments_ready: boolean; auto_reload: AutoReload }
+/** `balance`: bought AI credits left; `pages`: bought pages left. A pack adds both. */
+export interface CreditsState { balance: number; pages?: number; packs: Pack[]; payments_ready: boolean; auto_reload: AutoReload }
 
 export function BillingPage({ title, intro, aside, children }: { title: string; intro: string; aside?: ReactNode; children: ReactNode }) {
   return (
@@ -74,54 +75,67 @@ export function Meter({ left, label }: { left: number; label: string }) {
   return <div className={`bp-bar ${tone}`} role="img" aria-label={label}><span style={{ width: `${Math.max(0, Math.min(100, left))}%` }} /></div>;
 }
 
-/** The plan's allowance as one card: what is left (big), what was used, when it comes back, and,
- *  when it is used up, what happens now and the way out (added pages or a bigger plan). Kept in AI
- *  credits, shown as pages (../allowance.ts). Used on Usage and Plans so both say the same thing. */
-export function CreditMeter({ plan, onBuy, onPlans }: { plan: PlanState; onBuy?: () => void; onPlans?: () => void }) {
-  const a = plan.allowance;
-  const lim = plan.limits[0];
+/** One of the plan's two allowances as a card: what is left (big), what was used, when it comes
+ *  back, and, when it is used up, what happens now and the way out. */
+function AllowanceMeter({ plan, title, unit, limit, used, remaining, added, onBuy, onPlans }: {
+  plan: PlanState; title: string; unit: string; limit: number | null; used: number; remaining: number | null; added: number;
+  onBuy?: () => void; onPlans?: () => void;
+}) {
   const trial = plan.trial && !plan.trial.ended ? plan.trial : null;
-  const title = trial ? "Trial pages" : "Pages this month";
-  const n = (credits: number) => pagesFor(credits).toLocaleString();
-  if (a.limit === null || !lim) {
+  const n = (x: number) => x.toLocaleString();
+  if (limit === null || remaining === null) {
     return (
       <div className="bp-stat bp-meter">
         <div className="bp-stat-head"><span className="bp-chip" aria-hidden><IconGauge size={17} /></span><span className="bp-stat-label">{title}</span></div>
-        <div className="bp-stat-value">{n(a.used)}<span className="bp-stat-unit">pages used</span></div>
+        <div className="bp-stat-value">{n(used)}<span className="bp-stat-unit">{unit} used</span></div>
         <div className="bp-stat-sub">Your plan has no monthly limit.</div>
       </div>
     );
   }
-  const left = Math.max(0, lim.remaining);
-  const pct = lim.limit > 0 ? Math.round((left / lim.limit) * 100) : 0;
+  const left = Math.max(0, remaining);
+  const pct = limit > 0 ? Math.round((left / limit) * 100) : 0;
   const out = left <= 0;
   const state = out ? { label: "Used up", cls: "bad" } : pct < 20 ? { label: "Running low", cls: "warn" } : { label: `${pct}% left`, cls: "ok" };
   const back = trial ? `They're for the whole trial, until ${utcDay(trial.ends_at)}.`
-    : lim.resets_at ? `Resets to ${n(lim.limit)} pages on ${utcDay(lim.resets_at)} (in ${timeUntil(lim.resets_at)}). Unused pages don't carry over.` : "";
+    : `Resets to ${n(limit)} on ${utcDay(plan.renews_on)} (in ${timeUntil(plan.renews_on)}). Unused ones don't carry over.`;
   return (
     <div className={`bp-stat bp-meter${out ? " out" : pct < 20 ? " low" : ""}`}>
       <div className="bp-stat-head">
         <span className="bp-chip" aria-hidden><IconGauge size={17} /></span><span className="bp-stat-label">{title}</span>
         <span className={`bp-pill ${state.cls}`}>{state.label}</span>
       </div>
-      <div className="bp-stat-value">{n(left)}<span className="bp-stat-unit">of about {n(lim.limit)} pages left</span></div>
-      <Meter left={pct} label={`About ${n(left)} of ${n(lim.limit)} pages left`} />
-      <div className="bp-stat-sub">About {n(lim.used)} used · {back}</div>
+      <div className="bp-stat-value">{n(left)}<span className="bp-stat-unit">of {n(limit)} {unit} left</span></div>
+      <Meter left={pct} label={`${n(left)} of ${n(limit)} ${unit} left`} />
+      <div className="bp-stat-sub">{n(used)} used · {back}</div>
       {out && (
         <div className="bp-meter-out" role="status">
-          {a.balance > 0
-            ? <><strong>Now using pages you added.</strong> About {n(a.balance)} left; AI builds carry on.</>
-            : <><strong>AI builds are paused.</strong> Pages still build without AI{trial ? "" : lim.resets_at ? ` and AI comes back on ${utcDay(lim.resets_at)}` : ""}.</>}
+          {added > 0
+            ? <><strong>Now using {unit} you added.</strong> {n(added)} left; new PDFs carry on.</>
+            : <><strong>New PDFs are paused{trial ? "" : ` until ${utcDay(plan.renews_on)}`}.</strong> Pages you published stay online.</>}
           {(onBuy || onPlans) && (
             <div className="bp-meter-actions">
               {onPlans && <button type="button" className="primary pill sm" onClick={onPlans}>{trial ? "Choose a plan" : "Upgrade"}</button>}
-              {onBuy && !trial && <button type="button" className="secondary pill sm" onClick={onBuy}>Add pages</button>}
+              {onBuy && !trial && <button type="button" className="secondary pill sm" onClick={onBuy}>Top up</button>}
             </div>
           )}
         </div>
       )}
     </div>
   );
+}
+
+type MeterProps = { plan: PlanState; onBuy?: () => void; onPlans?: () => void };
+/** The plan's PDF pages: each PDF uploaded uses the pages it has. */
+export function PageMeter({ plan, ...on }: MeterProps) {
+  const p = plan.pages;
+  // (a server from before pages were counted on their own doesn't send them)
+  return p ? <AllowanceMeter plan={plan} title={plan.trial ? "Trial pages" : "Pages this month"} unit="pages" {...p} {...on} /> : null;
+}
+/** The plan's AI credits: what the AI work on its PDFs really used. */
+export function CreditMeter({ plan, ...on }: MeterProps) {
+  const a = plan.allowance;
+  return <AllowanceMeter plan={plan} title={plan.trial ? "Trial AI credits" : "AI credits this month"} unit="AI credits"
+    limit={a.limit} used={a.used} remaining={a.remaining} added={a.balance} {...on} />;
 }
 
 /** A feature the workspace's plan doesn't include: what it is, the plan it comes with, and the plans. */
@@ -197,8 +211,8 @@ export function PlansDialog({ tenantId, plan, isAdmin, onClose }: { tenantId: st
   );
 }
 
-/** Asked when the free trial doesn't allow what was tried (an upload after the trial, a fourth
- *  PDF in a day, a long PDF's later pages): why, and the plans to choose from. */
+/** Asked when the plan has no room for what was tried (an upload after the trial, a fourth PDF in
+ *  a day, more pages than are left, no AI credits left): why, and the plans to choose from. */
 export function UpgradeDialog({ tenantId, reason, onClose }: { tenantId: string; reason: string; onClose: () => void }) {
   const me = useMe().data;
   const { isAdmin } = useTenantRole(me, tenantId);
@@ -220,7 +234,7 @@ export function UpgradeDialog({ tenantId, reason, onClose }: { tenantId: string;
 type Notice = { kind: "info" | "ok" | "bad"; body: ReactNode } | null;
 interface PackPaid { counted: boolean; credits: CreditsState; plan_state: PlanState }
 
-/** Pick a top-up (a credit pack, shown as pages) and pay for it: Continue opens Razorpay's checkout straight away. The server prices the
+/** Pick a top-up (a pack of pages and AI credits) and pay for it: Continue opens Razorpay's checkout straight away. The server prices the
  * pack; the credits are added only after it has checked Razorpay's signature. A failed or
  * closed checkout says so, adds nothing, and Pay tries again with a new order. */
 export function BuyCreditsDialog({ tenantId, credits, onClose }: { tenantId: string; credits: CreditsState; onClose: () => void }) {
@@ -231,7 +245,7 @@ export function BuyCreditsDialog({ tenantId, credits, onClose }: { tenantId: str
   const [notice, setNotice] = useState<Notice>(null);
   const chosen = credits.packs.find((p) => p.credits === pick) ?? null;
   const refresh = () => {
-    for (const k of ["credits", "plan", "transactions", "credit-history"]) qc.invalidateQueries({ queryKey: [k, tenantId] });
+    for (const k of ["credits", "plan", "transactions", "credit-history", "page-history"]) qc.invalidateQueries({ queryKey: [k, tenantId] });
   };
 
   async function pay() {
@@ -252,17 +266,17 @@ export function BuyCreditsDialog({ tenantId, credits, onClose }: { tenantId: str
         qc.setQueryData(["credits", tenantId], out.credits);
         qc.setQueryData(["plan", tenantId], out.plan_state);
         refresh();
-        setNotice({ kind: "ok", body: <><strong>Payment received.</strong> About {pagesFor(chosen.credits).toLocaleString()} pages were added; you now
-          have about {pagesFor(out.credits.balance).toLocaleString()} added pages.</> });
+        setNotice({ kind: "ok", body: <><strong>Payment received.</strong> {pagesN(pagesFor(chosen.credits))} and {creditsN(chosen.credits)} were added; you now
+          have {pagesN(out.credits.pages ?? 0)} and {creditsN(out.credits.balance)} added.</> });
       },
       failed: (why) => {
-        setNotice({ kind: "bad", body: <><strong>The payment didn't go through.</strong> {why} No pages were added. If money left
+        setNotice({ kind: "bad", body: <><strong>The payment didn't go through.</strong> {why} Nothing was added. If money left
           your account, Razorpay refunds it automatically.</> });
       },
       closed: (afterFailure) => {
         setBusy(false);
         // Closed without paying: said in the same words as a plan's closed checkout.
-        if (!afterFailure) setNotice({ kind: "info", body: "Checkout closed. You weren't charged and no pages were added; you can pay again." });
+        if (!afterFailure) setNotice({ kind: "info", body: "Checkout closed. You weren't charged and nothing was added; you can pay again." });
         refresh();
       },
       error: (m) => { setBusy(false); setNotice({ kind: "bad", body: m }); refresh(); },
@@ -270,19 +284,20 @@ export function BuyCreditsDialog({ tenantId, credits, onClose }: { tenantId: str
   }
 
   return (
-    <Modal title="Add pages" onClose={onClose}>
+    <Modal title="Top up" onClose={onClose}>
       <p className="muted small" style={{ marginTop: 0 }}>
-        Added pages are used after your plan's monthly pages run out, and they don't expire. You pay through
+        Each top-up adds pages and AI credits. They're used after your plan's own run out, and they don't expire. You pay through
         Razorpay's secure checkout; PublishPDF never sees your payment details.
       </p>
       {credits.packs.length === 0 ? (
-        <p className="callout info small">Extra pages aren't on sale yet.</p>
+        <p className="callout info small">Top-ups aren't on sale yet.</p>
       ) : (
-        <div className="bp-packs" role="radiogroup" aria-label="Extra pages">
+        <div className="bp-packs" role="radiogroup" aria-label="Top-ups">
           {credits.packs.map((p) => (
             <label key={p.credits} className={`bp-pack${pick === p.credits ? " on" : ""}`}>
               <input type="radio" name="pack" checked={pick === p.credits} disabled={busy} onChange={() => { setPick(p.credits); setNotice(null); }} />
-              <span className="bp-pack-n">About {pagesFor(p.credits).toLocaleString()} pages</span>
+              <span className="bp-pack-n">{pagesN(pagesFor(p.credits))}</span>
+              <span className="small">+ {creditsN(p.credits)}</span>
               <span className="bp-pack-p">{inr(p.price_inr)}</span>
               <span className="muted small">{inr(p.price_inr / pagesFor(p.credits), 2)} per page</span>
             </label>
