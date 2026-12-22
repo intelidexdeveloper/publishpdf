@@ -61,6 +61,7 @@ def test_aws_s3_keeps_server_side_encryption(monkeypatch, fake_boto):
 def test_sign_in_email_does_not_wait_for_smtp(monkeypatch):
     sent, started = [], []
     monkeypatch.setattr(emailer, "send", lambda *a: sent.append(a))
+    monkeypatch.setattr(emailer, "_PENDING", type(emailer._PENDING)())      # (the stand-in thread never leaks into other tests)
     monkeypatch.setattr(emailer.threading, "Thread", lambda target, **k: type("T", (), {"start": lambda self: started.append(target)})())
     monkeypatch.setattr(emailer, "get_settings", lambda: type("S", (), {"email_backend": "smtp"})())
     monkeypatch.delenv("VERCEL", raising=False)

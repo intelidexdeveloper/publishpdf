@@ -197,8 +197,14 @@ def test_clean_pdf_goes_all_the_way_to_a_public_page(admin_client):
     art = pub.get("/fy2026/q2/results/pages/p0001.webp", headers={"host": host})
     assert art.status_code == 200 and art.headers["content-type"] == "image/webp"
     assert pub.get("/fy2026/q2/results/full/", headers={"host": host}).status_code == 404   # no second page
-    # readable with JavaScript disabled: the only <script> is non-executable JSON-LD
-    assert page.text.count("<script") == page.text.count('<script type="application/ld+json">') == 1
+    # readable with JavaScript disabled: besides the non-executable JSON-LD, the only <script> is the
+    # sidebar's, which just remembers whether it was folded (a checkbox and CSS do the folding)
+    scripts = _re.findall(r"<script[^>]*>.*?</script>", page.text, _re.S)
+    assert page.text.count("<script") == len(scripts)
+    assert sum(s.startswith('<script type="application/ld+json">') for s in scripts) == 1
+    running = [s for s in scripts if not s.startswith('<script type="application/ld+json">')]
+    assert len(running) == 1 and "ppdf-rail-folded" in running[0]
+    assert '<input type="checkbox" id="rail-folded"' in page.text
     # served compressed (a 400-page report is ~7 MB of HTML, ~1 MB gzipped)
     gz = pub.get("/fy2026/q2/results/", headers={"host": host, "accept-encoding": "gzip"})
     assert gz.headers.get("content-encoding") == "gzip" and gz.text == page.text

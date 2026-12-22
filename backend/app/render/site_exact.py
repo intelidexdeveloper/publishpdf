@@ -50,16 +50,12 @@ body:has(.exact) .site-header .wrap{max-width:none;padding:0 20px}
 .exact .web-rail:has(#rail-folded:checked){width:57px}
 .exact .web-main>:not(.exact-pages):not(.doc-note),.exact .web-body.exact-body>:not(.exact-pages):not(.doc-note):not(.v2-locked){margin-left:clamp(16px,2.5vw,36px);margin-right:clamp(16px,2.5vw,36px)}
 .exact .web-main>.web-breadcrumb{margin-top:12px}
-.exact .web-main>.exact-head{margin-top:clamp(16px,2vw,28px)}
-.exact .web-body.exact-body{max-width:none;padding:clamp(16px,2vw,28px) 0 0}
-.exact .web-body.exact-body>:is(.exact-head,.exact-pages){max-width:none}
+.exact .web-body.exact-body{max-width:none;padding:0}
+.exact .web-body.exact-body>.exact-pages:not(.doc-note){max-width:none;margin:0}
 /* the report fills the width, so the back-to-top button has no gutter to float in: it sits at the
    foot of the sidebar's strip, or, with no sidebar, is the last thing on the page */
 .exact~.to-top{position:static;margin:28px auto 0}
 @media (min-width:1121px){.exact:has(.web-rail)~.to-top{position:fixed;left:10px;right:auto;bottom:14px;width:36px;height:36px;margin:0}}
-.exact .exact-head{margin:0 0 clamp(14px,2vw,22px)}
-.exact .exact-head h1{margin:0;font-size:clamp(1.25rem,2.2vw,1.7rem)}
-.exact .exact-actions{margin:10px 0 0;display:flex;gap:10px;flex-wrap:wrap}
 @media (max-width:1120px){.exact .web-main>.sections-menu{margin-top:12px}}
 @media print{.exact .exact-page{break-after:page}}
 """

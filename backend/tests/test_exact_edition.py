@@ -166,3 +166,5 @@ def test_the_report_fills_the_page_beside_a_folding_sidebar():
         assert "Download PDF" in header and "Archive" not in header
         assert f'<a href="{site.ORIGIN_PLACEHOLDER}/archive/">Archive</a>' in html[html.rindex("<footer"):]
     assert ".exact .web-shell{max-width:none" in site_exact.EXACT_CSS
+    # nothing is shown above the report's first page; its title is still there for screen readers
+    assert "exact-head" not in pages[0] and pages[0].count("<h1") == 1 and '<h1 class="sr-only"' in pages[0]
