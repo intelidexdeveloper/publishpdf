@@ -164,3 +164,54 @@ def test_unique_visitors_per_report_and_per_day(admin_client):  # noqa: F811
     with _db.session(worker_context(t.id)) as s:
         stored = s.scalars(_select(EdgeHit.visitor).where(EdgeHit.tenant_id == t.id)).all()
     assert all(v and "203.0.113" not in v for v in stored)  # no IP address is kept
+
+
+# The start of Google's tag script, cut down: an ID that exists, and one that doesn't.
+def _google_knows(gid: str) -> str:
+    return ('var data = {"resource": {"macros":[{"function":"__e"}],\n  "tags":[{"function":"__ogt_auto_events","tag_id":6},'
+            f'{{"function":"__ccd_ga_last","vtp_instanceDestinationId":"{gid}","tag_id":3}}],\n  "predicates":[],"rules":[]}}}}')
+
+
+def _google_template(gid: str) -> str:
+    return ('var data = {"resource": {"macros":[{"function":"__e"},{"function":"__cid"}],\n  "tags":[{"function":"__ccd_ga_first",'
+            '"vtp_instanceDestinationId":["macro",1],"tag_id":2}],\n  "predicates":[],"rules":[]}};'
+            f'var other = "{gid}";')
+
+
+def test_google_s_answer_tells_a_real_id_from_a_made_up_one():
+    from app.ga_check import read_answer
+    gid = "G-WORK123456"
+    assert read_answer(_google_knows(gid), gid) == "found"
+    assert read_answer(_google_template(gid), gid) == "not_found"
+    # no answer, or one in a form we don't know, never counts against the ID
+    for odd in (None, "", "<html>Sorry</html>", '{"tags":[{"function":"__new"}], "predicates":[]}'):
+        assert read_answer(odd, gid) == "unknown", odd
+
+
+def test_a_made_up_id_isnt_saved_and_a_real_one_is_shown_as_working(admin_client, monkeypatch):  # noqa: F811
+    from app import ga_check
+    admin, t, _ = admin_client
+    url = f"/api/tenants/{t.id}/analytics"
+    saved = lambda: admin.get(f"/api/tenants/{t.id}/settings").json()["ga4_measurement_id"]  # noqa: E731
+    assert admin.get(url + "/connection").json() == {"google": None, "live_reports": 0}
+
+    monkeypatch.setattr(ga_check, "_fetch", _google_template)
+    r = admin.put(url, json={"ga4_measurement_id": "G-MADEUP1234"})
+    assert r.status_code == 400 and r.json()["field"] == "ga4_measurement_id"
+    assert "Google doesn't recognise G-MADEUP1234" in r.json()["detail"] and saved() is None
+
+    monkeypatch.setattr(ga_check, "_fetch", _google_knows)
+    assert admin.put(url, json={"ga4_measurement_id": "G-REAL123456"}).status_code == 200
+    assert admin.get(url + "/connection").json() == {"google": "found", "live_reports": 0}
+
+    # Google can't be reached: saved all the same, and shown as not checked
+    monkeypatch.setattr(ga_check, "_fetch", lambda gid: None)
+    assert admin.put(url, json={"ga4_measurement_id": "G-LATER12345"}).status_code == 200
+    assert admin.get(url + "/connection").json()["google"] == "unknown"
+
+    # an ID saved before this check existed: reported, but the banner can still be changed
+    monkeypatch.setattr(ga_check, "_fetch", _google_template)
+    assert admin.get(url + "/connection").json()["google"] == "not_found"
+    assert admin.put(url, json={"ga4_measurement_id": "G-LATER12345", "consent_banner_enabled": False,
+                                "consent_banner_off_ack": "Legal confirmed"}).status_code == 200
+    assert admin.put(url, json={"ga4_measurement_id": None}).status_code == 200 and saved() is None

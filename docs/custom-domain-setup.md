@@ -164,7 +164,8 @@ If any of these fail, see *Troubleshooting* below before going on.
 
 ## Part B: a customer's domain (and your first test)
 
-Test with a spare subdomain of a domain you control, for example `reports.publishpdf.ai`.
+Test with a spare subdomain of **another** domain you control, for example `reports.intelidex.ai`.
+Addresses under `publishpdf.ai` are refused, because that's the platform's own domain.
 The workspace needs a plan that includes custom domains (the **Domain** page shows a lock otherwise).
 
 ### B1. Add the domain in the dashboard

@@ -1,11 +1,10 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { api, put, useTenantRole } from "../api";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { api, useTenantRole } from "../api";
 import { useMe } from "../App";
-import { Button, SkeletonRows, Spinner } from "../components/Spinner";
+import GoogleAnalyticsCard from "../components/GoogleAnalyticsCard";
+import { SkeletonRows, Spinner } from "../components/Spinner";
 import { ReportLink, useTenantId } from "../workspace";
-
-const GA4_ID = /^G-[A-Z0-9]{10}$/;
 
 interface Stats {
   days: number;
@@ -63,8 +62,6 @@ export default function Analytics() {
   const tenantId = useTenantId();
   const me = useMe().data;
   const { isAdmin } = useTenantRole(me, tenantId);
-  const qc = useQueryClient();
-  const settings = useQuery({ queryKey: ["settings", tenantId], queryFn: () => api<{ ga4_measurement_id: string | null; consent_banner_enabled: boolean }>(`/api/tenants/${tenantId}/settings`) });
   const [days, setDays] = useState(30);
   const stats = useQuery({
     queryKey: ["stats", tenantId, days],
@@ -77,19 +74,6 @@ export default function Analytics() {
     queryFn: () => api<{ domain: { hostname: string; status: string } | null; site_origin: string; custom_domain_live: boolean }>(`/api/tenants/${tenantId}/domain`),
   });
   const siteHost = (() => { try { return domain.data ? new URL(domain.data.site_origin).host : null; } catch { return null; } })();
-  const [gid, setGid] = useState("");
-  const [banner, setBanner] = useState(true);
-  const [ack, setAck] = useState("");
-  const [msg, setMsg] = useState<string | null>(null);
-  useEffect(() => { if (settings.data) { setGid(settings.data.ga4_measurement_id ?? ""); setBanner(settings.data.consent_banner_enabled); } }, [settings.data]);
-  const save = useMutation({
-    mutationFn: () => put(`/api/tenants/${tenantId}/analytics`, { ga4_measurement_id: gid || null, consent_banner_enabled: banner, consent_banner_off_ack: banner ? null : ack }),
-    onSuccess: () => { setMsg("Saved. Your published pages use this from the next visit."); qc.invalidateQueries({ queryKey: ["settings", tenantId] }); },
-    onError: (e: Error) => setMsg(e.message),
-  });
-  // A GA4 web stream's Measurement ID: "G-" and exactly 10 letters or digits (the server checks the same).
-  const gidBad = !!gid.trim() && !GA4_ID.test(gid.trim());
-  function submit(e: FormEvent) { e.preventDefault(); if (!gidBad) save.mutate(); }
 
   return (
     <>
@@ -116,31 +100,7 @@ export default function Analytics() {
         {stats.data && <Visits s={stats.data} days={stats.data.days} stale={stats.isPlaceholderData} tenantId={tenantId ?? ""} />}
       </section>
 
-      <form className="card stack" onSubmit={submit}>
-        <h2>Connect your Google Analytics</h2>
-        <p className="small" style={{ margin: 0 }}>Optional: the counts above work without it. We recommend a <strong>separate Google Analytics
-          property just for your reports</strong>, so their visits don't mix with your main website's.</p>
-        <ol className="analytics-steps small">
-          <li>In <strong>your</strong> Google Analytics account, go to <strong>Admin → Create → Property</strong> and name it, for example, "Investor reports".</li>
-          <li>Add a <strong>Web</strong> stream with your report site's address: <code>{siteHost ?? "ir.yourcompany.com"}</code>.</li>
-          <li>Copy its <strong>Measurement ID</strong> (it starts with <code>G-</code>), paste it below and save. Visits show up in that
-            property from the next visit on.</li>
-        </ol>
-        <p className="muted small"><strong className="ink">Already using your main website's ID?</strong> That works too, but your reports'
-          visits are mixed in with the rest of your site. To see only your reports in Google Analytics, filter by <strong>Hostname</strong> = <code>{siteHost ?? "your report site's address"}</code>.</p>
-        <p className="muted small">Your ID is added only to your published report pages, never to this dashboard, PublishPDF's website or
-          anyone else's site. Google Analytics counts only visitors who accept cookies, so its numbers are usually lower than the ones above.</p>
-        <label className="field"><span className="label">Your GA4 Measurement ID</span><input value={gid} disabled={!isAdmin} onChange={(e) => setGid(e.target.value.toUpperCase().trim())} placeholder="G-XXXXXXXXXX"
-          aria-invalid={gidBad || undefined} aria-describedby="ga4-note" />
-          {gidBad && <span className="error small" id="ga4-note" role="alert">A Measurement ID is G- followed by 10 letters or digits, like G-AB12CD34EF. Copy it from GA4 Admin → Data streams.</span>}</label>
-        <label className="check"><input type="checkbox" checked={banner} disabled={!isAdmin} onChange={(e) => setBanner(e.target.checked)} /> Show a cookie consent banner (analytics load only after a visitor accepts)</label>
-        {!banner && (
-          <label className="field"><span className="label">Why no banner? (recorded in the audit log)</span>
-            <input required value={ack} onChange={(e) => setAck(e.target.value)} placeholder="e.g. Legal confirmed another lawful basis for our markets" /></label>
-        )}
-        {isAdmin && <div><Button className="primary" busy={save.isPending} busyLabel="Saving" disabled={gidBad}>Save</Button></div>}
-        {msg && <p className="small" role="status">{msg}</p>}
-      </form>
+      <GoogleAnalyticsCard tenantId={tenantId ?? ""} isAdmin={isAdmin} siteHost={siteHost} siteUrl={domain.data?.site_origin ?? null} />
     </>
   );
 }

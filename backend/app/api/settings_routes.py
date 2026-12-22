@@ -16,7 +16,7 @@ from starlette.concurrency import run_in_threadpool
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from app import audit, db, domain_jobs, domains, plans, storage
+from app import audit, db, domain_jobs, domains, ga_check, plans, storage
 from app.api.deps import require
 from app.config import get_settings as get_platform_settings
 from app.models import Domain, EdgeHit, Report, ReportVersion, Tenant
@@ -713,6 +713,15 @@ def put_analytics(body: AnalyticsIn, ctx: Context = Depends(require("analytics.m
         raise HTTPException(400, "To turn off the consent banner, confirm you have another lawful basis for "
                                  "analytics cookies in your markets.")
     with db.session(ctx) as s:
+        saved = settings_for(s, ctx).ga4_measurement_id
+    # Google is asked outside the database session, and only about a new ID: changing the banner
+    # never fails because of an ID saved earlier.
+    if gid and gid != saved and ga_check.status(gid) == "not_found":
+        from app.api.report_routes import FieldError
+        raise FieldError(400, f"Google doesn't recognise {gid}. Copy the Measurement ID again from GA4 Admin → Data "
+                              "streams. If you created the stream just now, wait a few minutes and try again.",
+                         "ga4_measurement_id")
+    with db.session(ctx) as s:
         st = settings_for(s, ctx)
         before = {"ga4_measurement_id": st.ga4_measurement_id, "consent_banner_enabled": st.consent_banner_enabled}
         st.ga4_measurement_id = gid
@@ -725,6 +734,17 @@ def put_analytics(body: AnalyticsIn, ctx: Context = Depends(require("analytics.m
         # The tag is injected when pages are served, so the change is live on the next request
         # for every published page (no content re-render needed; approved bundles stay byte-identical).
         return after
+
+
+@router.get("/analytics/connection")
+def analytics_connection(ctx: Context = Depends(require("report.view"))) -> dict:
+    """Whether the workspace's Google Analytics works: does Google know the saved ID (None: no ID
+    saved), and how many published reports carry its tag."""
+    with db.session(ctx) as s:
+        gid = settings_for(s, ctx).ga4_measurement_id
+        live = s.scalar(select(func.count()).select_from(Report)
+                        .where(Report.deleted_at.is_(None), Report.live_version_id.is_not(None))) or 0
+    return {"google": ga_check.status(gid) if gid else None, "live_reports": live}
 
 
 @router.get("/analytics/stats")

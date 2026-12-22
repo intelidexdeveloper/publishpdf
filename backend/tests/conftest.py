@@ -126,6 +126,15 @@ def _no_per_address_signup_limits(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _never_ask_google_about_an_id(monkeypatch):
+    """Tests use made-up GA4 IDs: Google "can't be reached" unless a test gives its answer."""
+    from app import ga_check
+
+    ga_check._CACHE.clear()
+    monkeypatch.setattr(ga_check, "_fetch", lambda measurement_id: None)
+
+
+@pytest.fixture(autouse=True)
 def _never_the_real_razorpay(monkeypatch):
     """No test reaches Razorpay itself: a call to razorpay.com that the test's own stand-in
     didn't take over fails the test instead of going out."""
