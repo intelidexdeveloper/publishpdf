@@ -83,8 +83,10 @@ def _design_preview(client, t, rid) -> str:
 
 
 def _nav_links(html: str) -> dict[str, str]:
-    nav = re.search(r'<nav aria-label="Site">(.*?)</nav>', html, re.S).group(1)
-    return {re.sub(r"<[^>]+>", "", m.group(2)).strip(): m.group(1) for m in re.finditer(r"<a ([^>]*)>(.*?)</a>", nav)}
+    """The page's site navigation: the PDF in its header, the rest in its footer."""
+    page = html[:html.index("<main")] + html[html.rindex('<footer class="site-footer">'):]
+    navs = "".join(re.findall(r'<nav aria-label="(?:Site|Document)">(.*?)</nav>', page, re.S))
+    return {re.sub(r"<[^>]+>", "", m.group(2)).strip(): m.group(1) for m in re.finditer(r"<a ([^>]*)>(.*?)</a>", navs)}
 
 
 def test_design_preview_navigation_does_something_for_every_link(admin_client):
@@ -93,6 +95,8 @@ def test_design_preview_navigation_does_something_for_every_link(admin_client):
     html = _design_preview(client, t, rid)
     links = _nav_links(html)
     assert set(links) == {"Latest results", "Archive", "Download PDF"}
+    header = html[html.index('<header class="site-header">'):html.index("</header>")]
+    assert "Download PDF" in header and "Archive" not in header and "Latest results" not in header
     assert all("data-preview-inert" not in a for a in links.values())          # none is silently ignored
     assert 'href="#"' in links["Latest results"]                                   # back to this report
     assert 'href="#ppdf-archive"' in links["Archive"]

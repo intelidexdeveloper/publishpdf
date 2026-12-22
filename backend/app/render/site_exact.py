@@ -38,16 +38,30 @@ GROUP_PAGES = 10                                    # pages per chapter when the
 OPENING_TITLE = "Cover"                             # the pages before the first chapter
 
 EXACT_CSS = """
-.exact .exact-pages{display:flex;flex-direction:column;gap:clamp(16px,2.4vw,28px);margin:0 auto;max-width:min(100%,1100px)}
-.exact .exact-page{margin:0;scroll-margin-top:84px}
-.exact .exact-page .part{border-radius:6px;box-shadow:0 0 0 1px var(--c-border),var(--shadow-2)}
-.exact .exact-pn{margin:8px 2px 0;font-size:.78rem;color:var(--c-muted);text-align:right}
-.exact .web-body.exact-body{padding-top:clamp(20px,3vw,36px)}
+/* The report runs edge to edge as one continuous web page: its pages follow each other with no card,
+   gap or page number between them. Each page is still drawn whole and only scales with its width
+   (its text is sized in cqw), so nothing on it moves. */
+body:has(.exact) .site-header .wrap{max-width:none;padding:0 20px}
+.exact .exact-page{margin:0;scroll-margin-top:52px}
+.exact .exact-pn{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.exact .web-shell{max-width:none;padding:0;gap:0}
+.exact .web-rail{top:52px;width:264px;height:calc(100vh - 52px);max-height:none;padding:10px 10px 64px;border-right:1px solid var(--c-border)}
+.header-minimal .exact .web-rail{top:0;height:100vh}
+.exact .web-rail:has(#rail-folded:checked){width:57px}
+.exact .web-main>:not(.exact-pages):not(.doc-note),.exact .web-body.exact-body>:not(.exact-pages):not(.doc-note):not(.v2-locked){margin-left:clamp(16px,2.5vw,36px);margin-right:clamp(16px,2.5vw,36px)}
+.exact .web-main>.web-breadcrumb{margin-top:12px}
+.exact .web-main>.exact-head{margin-top:clamp(16px,2vw,28px)}
+.exact .web-body.exact-body{max-width:none;padding:clamp(16px,2vw,28px) 0 0}
+.exact .web-body.exact-body>:is(.exact-head,.exact-pages){max-width:none}
+/* the report fills the width, so the back-to-top button has no gutter to float in: it sits at the
+   foot of the sidebar's strip, or, with no sidebar, is the last thing on the page */
+.exact~.to-top{position:static;margin:28px auto 0}
+@media (min-width:1121px){.exact:has(.web-rail)~.to-top{position:fixed;left:10px;right:auto;bottom:14px;width:36px;height:36px;margin:0}}
 .exact .exact-head{margin:0 0 clamp(14px,2vw,22px)}
 .exact .exact-head h1{margin:0;font-size:clamp(1.25rem,2.2vw,1.7rem)}
 .exact .exact-actions{margin:10px 0 0;display:flex;gap:10px;flex-wrap:wrap}
-@media (max-width:640px){.exact .exact-page .part{border-radius:3px}}
-@media print{.exact .exact-page{break-after:page}.exact .exact-pn{display:none}}
+@media (max-width:1120px){.exact .web-main>.sections-menu{margin-top:12px}}
+@media print{.exact .exact-page{break-after:page}}
 """
 
 

@@ -11,6 +11,13 @@ export class ApiError extends Error {
 
 
 
+/** Why a request failed, in the server's words. With none (a 502-504 comes from the proxy in front
+ *  of a server that is busy or restarting), say so rather than "something went wrong". */
+export function failureText(status: number, body: { detail?: unknown }, fallback: string): string {
+  if (typeof body.detail === "string") return body.detail;
+  return status >= 502 && status <= 504 ? "Our server is busy and didn't answer. Please try again in a minute." : fallback;
+}
+
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const headers = new Headers(init.headers);
@@ -20,8 +27,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (res.status === 204) return undefined as T;
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const detail = typeof body.detail === "string" ? body.detail : "Something went wrong. Please try again.";
-    throw new ApiError(res.status, detail, typeof body.field === "string" ? body.field : undefined);
+    throw new ApiError(res.status, failureText(res.status, body, "Something went wrong. Please try again."), typeof body.field === "string" ? body.field : undefined);
   }
   return body as T;
 }
@@ -70,7 +76,7 @@ export function formatDateTime(iso: string | null): string {
 export async function upload<T>(path: string, form: FormData): Promise<T> {
   const res = await fetch(path, { method: "POST", body: form, headers: { "X-PPDF-CSRF": "1" }, credentials: "same-origin" });
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ApiError(res.status, typeof body.detail === "string" ? body.detail : "Upload failed. Please try again.",
+  if (!res.ok) throw new ApiError(res.status, failureText(res.status, body, "Upload failed. Please try again."),
     typeof body.field === "string" ? body.field : undefined);
   return body as T;
 }
@@ -137,6 +143,8 @@ export interface VersionDetail extends Version {
   sections: { id: string; slug: string; type: string; heading_text: string; page: number | null }[];
   /** How the page is built (null: uploaded before build options existed). */
   build_mode?: import("./components/BuildModePicker").BuildMode | null;
+  /** How the page looks: "exact" (each PDF page as printed) or "web" (rebuilt as a web page). */
+  edition?: "web" | "exact";
   /** Whether the extractive "overview" landing page is included (long reports only). */
   landing?: boolean;
   /** Whether the built bundle actually contains the overview page (so the link is safe to show). */

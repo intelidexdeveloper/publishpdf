@@ -116,22 +116,35 @@ def locked_pages(pdf_bytes: bytes | None) -> dict[str, int] | None:
     return {"from_page": built + 1, "page_count": total} if total > built else None
 
 
-def cut(data: bytes, pages: int) -> tuple[bytes, bytes]:
-    """(the build PDF: the first `pages` pages, marked as a trial build; the PDF to download:
-    those pages, then every later page blurred under a note to upgrade)."""
+def _meta(doc) -> dict[str, str]:
+    return {k: v for k, v in (doc.metadata or {}).items() if k in ("title", "author", "subject", "creator")}
+
+
+def first_pages(data: bytes, pages: int) -> bytes:
+    """The build PDF: the first `pages` pages, marked as a trial build. Quick for any length."""
+    import pymupdf
+
+    src = pymupdf.open(stream=data, filetype="pdf")
+    build = pymupdf.open()
+    try:
+        build.insert_pdf(src, from_page=0, to_page=pages - 1)
+        build.set_metadata({**_meta(src), "keywords": f"{_MARK}{pages}/{src.page_count}"})
+        return build.tobytes(garbage=3, deflate=True)
+    finally:
+        build.close()
+        src.close()
+
+
+def locked_copy(data: bytes, build: bytes, pages: int) -> bytes:
+    """The PDF to download: the `build` PDF's pages, then every later page of `data` blurred under
+    a note to upgrade. Draws every later page, so it takes a while on a long report: worker only."""
     import pymupdf
     from PIL import Image, ImageFilter
 
     src = pymupdf.open(stream=data, filetype="pdf")
+    locked = pymupdf.open(stream=build, filetype="pdf")
     try:
         total = src.page_count
-        build = pymupdf.open()
-        build.insert_pdf(src, from_page=0, to_page=pages - 1)
-        meta = {k: v for k, v in (src.metadata or {}).items() if k in ("title", "author", "subject", "creator")}
-        build.set_metadata({**meta, "keywords": f"{_MARK}{pages}/{total}"})
-        build_bytes = build.tobytes(garbage=3, deflate=True)
-
-        locked = pymupdf.open(stream=build_bytes, filetype="pdf")
         for n in range(pages, total):
             page = src[n]
             rect = page.rect
@@ -149,28 +162,49 @@ def cut(data: bytes, pages: int) -> tuple[bytes, bytes]:
                                f"Page {n + 1} is locked on the free trial\n\nUpgrade PublishPDF to convert all "
                                f"{total} pages of this report.",
                                fontsize=11, fontname="helv", align=pymupdf.TEXT_ALIGN_CENTER, color=(0.15, 0.15, 0.2))
-        locked.set_metadata(meta)
-        locked_bytes = locked.tobytes(garbage=3, deflate=True)
-        build.close()
-        locked.close()
+        locked.set_metadata(_meta(src))
+        return locked.tobytes(garbage=3, deflate=True)
     finally:
+        locked.close()
         src.close()
-    return build_bytes, locked_bytes
+
+
+def store_locked_copy(ctx, source_sha: str, build_sha: str) -> bool:
+    """Make and store a trial build's download (the worker's trial.locked_copy job). False when
+    it is there already or the build PDF isn't a trial's."""
+    from app import storage
+    from app.reports import source_key
+    if storage.exists(ctx, locked_key(build_sha)):
+        return False
+    build = storage.get(ctx, source_key(build_sha))
+    cut = locked_pages(build)
+    if cut is None:
+        return False
+    locked = locked_copy(storage.get(ctx, source_key(source_sha)), build, cut["from_page"] - 1)
+    storage.put(ctx, locked_key(build_sha), locked, "application/pdf")
+    return True
 
 
 def limit_source(s, ctx, src):
     """The source a trial upload is built from: the PDF itself when it is short enough, else a
-    PDF of its first TRIAL_PAGES pages (its locked download stored beside it). A paid plan, or no
-    trial: the PDF itself."""
-    from app import storage
+    PDF of its first TRIAL_PAGES pages. A paid plan, or no trial: the PDF itself.
+
+    The locked download is left to the worker: blurring hundreds of pages while the person waits
+    on "Start building" held up a small server until the request failed. Until it is stored,
+    download_key hands out the build PDF (the first pages only)."""
+    from app import jobs, storage
     from app.reports import source_key, store_source
     row = s.execute(text("SELECT plan FROM tenants WHERE id = :t"), {"t": ctx.require_tenant()}).one()
     pages = get_settings().trial_pages
     if not applies(row.plan) or not src.page_count or src.page_count <= pages:
         return src
-    build, locked = cut(storage.get(ctx, source_key(src.sha256)), pages)
-    out = store_source(s, ctx, build, src.original_filename)
-    storage.put(ctx, locked_key(out.sha256), locked, "application/pdf")
+    out = store_source(s, ctx, first_pages(storage.get(ctx, source_key(src.sha256)), pages), src.original_filename)
+    job = jobs.enqueue(s, ctx, "trial.locked_copy", {"source_sha256": src.sha256, "build_sha256": out.sha256},
+                       idempotency_key=f"trial.locked_copy:{out.sha256}")
+    if job.status in ("succeeded", "failed", "cancelled"):
+        jobs.requeue(s, job)            # (does nothing when the copy is still there)
+    # after the build's own first step, queued in this same transaction
+    job.run_after = s.scalar(text("SELECT now() + interval '1 second'"))
     from app import estimates
     estimates.carry_over(ctx, src.sha256, out.sha256, pages)
     return out

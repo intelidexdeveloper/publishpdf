@@ -147,3 +147,22 @@ def test_confirming_a_figure_never_rebuilds_the_page(admin_client, v2_on):  # no
     applied = client.post(f"{base}/apply-changes")
     assert applied.status_code == 202 and applied.json()["job_id"] is None
 
+
+
+# ------------------------------------------------------------------ the page's layout
+
+def test_the_report_fills_the_page_beside_a_folding_sidebar():
+    from app.render import site
+    from app.render import theme as theming
+    pdf = _outlined_pdf(8, [(1, "Intro"), (5, "Results")])
+    doc = {**_doc(8), "schema_version": "2.0", "figures": {},
+           "metadata": {"company": "Acme", "report_type": "annual_report", "fiscal_year": 2026, "period": "fy"}}
+    files = site_exact.render_report_exact(doc, theme=theming.validate({}), pdf_bytes=pdf)
+    pages = [v.decode() for k, v in files.items() if k.endswith(".html")]
+    assert len(pages) == 2
+    for html in pages:
+        assert html.count('id="rail-folded"') == 1 and "Hide the contents sidebar" in html
+        header = html[html.index('<header class="site-header">'):html.index("</header>")]
+        assert "Download PDF" in header and "Archive" not in header
+        assert f'<a href="{site.ORIGIN_PLACEHOLDER}/archive/">Archive</a>' in html[html.rindex("<footer"):]
+    assert ".exact .web-shell{max-width:none" in site_exact.EXACT_CSS

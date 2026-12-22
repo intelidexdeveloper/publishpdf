@@ -90,6 +90,14 @@ _CLAIM = text("""
     WHERE id = (
         SELECT id FROM jobs
         WHERE status = 'queued' AND run_after <= now()
+          -- one building step of a version at a time: its builds write the same files, so two
+          -- workers building it at once could leave the older design (or a mix) on the page. (The
+          -- page pictures and the AI check write none of them, and hold nothing up.)
+          AND NOT (kind IN ('pipeline.extract', 'pipeline.render', 'pipeline.validate')
+            AND version_id IS NOT NULL AND EXISTS (
+            SELECT 1 FROM jobs busy WHERE busy.version_id = jobs.version_id AND busy.status = 'running'
+              AND busy.kind IN ('pipeline.extract', 'pipeline.render', 'pipeline.validate')
+              AND busy.tenant_id = jobs.tenant_id))
         ORDER BY run_after
         FOR UPDATE SKIP LOCKED
         LIMIT 1
@@ -127,6 +135,9 @@ _LAST_KIND: list[str] = [""]
 def run_one(worker_id: str) -> bool:
     """Claim and run a single job. Returns False when the queue is empty."""
     with db.session(system_context()) as s:
+        # (one worker claims at a time, for this short transaction: two claiming in the same moment
+        # wouldn't see each other's job and could still take two steps of one version)
+        s.execute(text("SELECT pg_advisory_xact_lock(hashtext('jobs.claim'))"))
         s.execute(_RECOVER_STALE, {"secs": STALE_LOCK.total_seconds(), "plain": _STOPPED})
         row = s.execute(_CLAIM, {"worker": worker_id}).mappings().first()
     if row is None:

@@ -435,9 +435,29 @@ def _render_v2(ctx: Context, vid: uuid.UUID, schema: dict, v_sha: str, pdf: byte
         except Exception:  # noqa: BLE001 - a picture not stored: the page shows its caption only
             log.warning("v2 picture %s not stored for version %s", k, vid)
     from app import trial
-    return v2build.render_v2(schema, theme=theme, disclaimer=disclaimer, logo_src=logo_src(theme), images=images,
-                             pdf_bytes=pdf, pieces=_stored_pieces(ctx, vid), locked=trial.locked_pages(pdf),
-                             exports=_exports(ctx))
+    from app.render import site_v2
+    # what an earlier build of this PDF's page measured on it (the same in every design)
+    at, known = f"sources/{v_sha}/web-measures.json", {}
+    try:
+        kept = json.loads(storage.get(ctx, at))
+        if kept.get("code") == code_version():
+            known = kept["answers"]
+    except Exception:  # noqa: BLE001 - nothing kept (a first build), or not readable: measured now
+        known = {}
+    before = len(known)
+    token = site_v2.MEASURES.set(known)
+    try:
+        out = v2build.render_v2(schema, theme=theme, disclaimer=disclaimer, logo_src=logo_src(theme), images=images,
+                                pdf_bytes=pdf, pieces=_stored_pieces(ctx, vid), locked=trial.locked_pages(pdf),
+                                exports=_exports(ctx))
+    finally:
+        site_v2.MEASURES.reset(token)
+    if len(known) > before:
+        try:
+            storage.put(ctx, at, json.dumps({"code": code_version(), "answers": known}).encode(), "application/json")
+        except Exception:  # noqa: BLE001 - without it the next build only measures again
+            log.exception("page measures not kept for version %s", vid)
+    return out
 
 
 def _exports(ctx: Context) -> bool:
@@ -462,14 +482,25 @@ def _render_exact(ctx: Context, vid: uuid.UUID, schema: dict, v_sha: str, pdf: b
     prefix = bundle_prefix(vid)
     key = site_exact.drawing_key(schema, v_sha)
     base = site.report_base_path(schema["metadata"]).lstrip("/")
-    drawn = None
-    try:
-        kept = json.loads(storage.get(ctx, prefix + EXACT_DRAWING))
-        if kept.get("key") == key:
-            got = storage.get_many(ctx, [prefix + base + n for n in kept["art"]])
-            drawn = (kept["parts"], {n: got[prefix + base + n] for n in kept["art"]}, kept["menu"])
-    except Exception:  # noqa: BLE001 - nothing kept (a first build), or not readable: draw the pages
-        drawn = None
+
+    def kept_at(at: str) -> tuple | None:
+        try:
+            kept = json.loads(storage.get(ctx, at + EXACT_DRAWING))
+            if kept.get("key") != key:
+                return None
+            got = storage.get_many(ctx, [at + base + n for n in kept["art"]])
+            return kept["parts"], {n: got[at + base + n] for n in kept["art"]}, kept["menu"]
+        except Exception:  # noqa: BLE001 - nothing kept (a first build), or not readable: draw the pages
+            return None
+    drawn = kept_at(prefix)
+    own = drawn is not None
+    if drawn is None:
+        # a copy made to change a live page (reports.new_draft_from): the same PDF and figures, so
+        # the live page's drawing is its own too
+        with db.session(ctx) as s:
+            v = s.get(ReportVersion, vid)
+            source = v.created_from_version_id if v is not None else None
+        drawn = kept_at(bundle_prefix(source)) if source else None
     how = "reused" if drawn is not None else "drawn"
     if drawn is None:
         _set_stage(ctx, vid, "render: drawing the pages")
@@ -477,7 +508,7 @@ def _render_exact(ctx: Context, vid: uuid.UUID, schema: dict, v_sha: str, pdf: b
     schema, rendered_sha = _with_exact_chapter_names(ctx, vid, schema, v_sha, rendered_sha, pdf, drawn[2])
     files = site_exact.render_report_exact(schema, theme=theme, disclaimer=disclaimer, logo_src=logo_src(theme),
                                            pdf_bytes=pdf, locked=trial.locked_pages(pdf), drawn=drawn)
-    if how == "drawn":
+    if not own:                 # (drawn now, or the live page's: kept with this version from here on)
         parts, art, menu = drawn
         art = {n: d for n, d in art.items() if not n.endswith("-print.webp")}
         try:
@@ -537,6 +568,15 @@ def _stored_pieces(ctx: Context, vid: uuid.UUID) -> list[dict] | None:
         return None
 
 
+def _newer_build_waits(s, v: ReportVersion) -> bool:
+    """Another build of this version's page is queued (a design applied while this one ran): it
+    reads the newest design when it starts and queues the checks, so this one's page is dropped
+    instead of being shown, and checked, in a design that was already replaced."""
+    from app.models import Job
+    return any((j.payload or {}).get("schema_sha256") == v.schema_sha256 for j in s.scalars(
+        select(Job).where(Job.version_id == v.id, Job.kind == "pipeline.render", Job.status == "queued")))
+
+
 def _store_bundle(ctx: Context, vid: uuid.UUID, v_sha: str, rendered_sha: str | None, files: dict[str, bytes],
                   page_map: list[dict], payload: dict[str, Any], *, snapshot: dict, artwork: str, ai_note: dict,
                   after_files=None) -> dict[str, Any]:
@@ -548,6 +588,8 @@ def _store_bundle(ctx: Context, vid: uuid.UUID, v_sha: str, rendered_sha: str | 
         if cur is not None and cur.schema_sha256 != rendered_sha:
             # An edit arrived while this ran: its own render (queued) supersedes this one.
             return {"skipped": "superseded by a newer edit"}
+        if cur is not None and _newer_build_waits(s, cur):
+            return {"skipped": "superseded by a newer build"}
     # A re-render (a confirmed figure, a new theme) changes few files: upload only those.
     # _hashes.json records what is stored; anything missing from it is uploaded.
     hashes = {rel: hashlib.sha256(data).hexdigest() for rel, data in files.items()}
@@ -590,6 +632,14 @@ def _store_bundle(ctx: Context, vid: uuid.UUID, v_sha: str, rendered_sha: str | 
         jobs.enqueue(s, ctx, "pipeline.page_images", {"version_id": str(vid)},
                      idempotency_key=f"page_images:{v_sha}", max_attempts=2)
     return {"files": len(files), "bundle_sha256": bsha, "artwork": artwork, "ai_layout": ai_note}
+
+
+@handler("trial.locked_copy")
+def trial_locked_copy(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
+    """A free-trial build's download: its pages, then the rest blurred. Not a pipeline step, so
+    the report is built whether or not this works."""
+    from app import trial
+    return {"stored": trial.store_locked_copy(ctx, payload["source_sha256"], payload["build_sha256"])}
 
 
 @handler("pipeline.page_images")

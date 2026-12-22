@@ -826,6 +826,8 @@ button.link.danger-link { color: var(--danger, #b42318); }
 .qr-bar { position: sticky; bottom: 0; z-index: 4; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
   margin: 0 -18px -16px; padding: 12px 18px; background: var(--surface); border-radius: 0 0 var(--radius) var(--radius); border-top: 1px solid var(--border); box-shadow: 0 -6px 16px rgba(15, 23, 42, .06); }
 .qr-tally { display: flex; flex-wrap: wrap; gap: 14px; font-weight: 600; font-size: 14px; }
+.qr-all { margin-left: auto; padding: 9px 16px; border-radius: var(--radius-sm); border: 1px solid var(--ok); background: var(--surface); color: var(--ok); font-weight: 650; cursor: pointer; box-shadow: none; }
+.qr-all:hover:not(:disabled) { background: var(--ok-bg); }
 .qr-go { min-width: 180px; font-size: 15px; padding: 10px 18px; }
 .qr-foot { margin: 0; }
 
@@ -841,9 +843,9 @@ button.link.danger-link { color: var(--danger, #b42318); }
 .qr-zoom-hint { position: absolute; right: 8px; bottom: 8px; font-size: .72rem; font-weight: 650; padding: 3px 8px; border-radius: 999px;
   background: rgba(23, 21, 59, .78); color: #fff; opacity: 0; transition: opacity .15s; pointer-events: none; }
 .qr-zoom:hover .qr-zoom-hint, .qr-zoom:focus-visible .qr-zoom-hint { opacity: 1; }
-.qr-compare { display: grid; gap: 6px; }
-.qr-verdict { margin: 0; font-weight: 650; }
-.qr-compare dl { margin: 0; display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; font-size: .85rem; line-height: 1.45; }
+.qr-compare { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.qr-verdict { margin: 0; font-weight: 650; overflow-wrap: anywhere; }
+.qr-compare dl { margin: 0; display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; font-size: .85rem; line-height: 1.45; }
 .qr-compare dt { font-size: .7rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); padding-top: 2px; }
 .qr-compare dd { margin: 0; overflow-wrap: anywhere; }
 .qr-compare mark { background: var(--ok-bg); color: inherit; font-weight: 700; padding: 0 2px; border-radius: 3px; }

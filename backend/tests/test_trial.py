@@ -8,7 +8,9 @@ from sqlalchemy import text
 
 from app import db, plans, storage, trial
 from app.config import get_settings
+from app.pipeline import trial_locked_copy
 from app.render import site_v2
+from app.reports import source_key
 from app.tenancy import Role, system_context
 from tests.conftest import add_member, make_tenant, make_user, sign_in
 
@@ -63,7 +65,9 @@ def _set_trial_start(t, days_ago: int) -> None:
 
 
 def test_cut_keeps_the_first_pages_and_blurs_the_rest():
-    build, locked = trial.cut(_pdf(14), 10)
+    data = _pdf(14)
+    build = trial.first_pages(data, 10)
+    locked = trial.locked_copy(data, build, 10)
     b = pymupdf.open(stream=build, filetype="pdf")
     lk = pymupdf.open(stream=locked, filetype="pdf")
     try:
@@ -95,14 +99,18 @@ def test_plan_shows_the_trial(trial_client):
     assert st["allowance"]["limit"] == 150 and st["limits"][0]["key"] == "trial_credits"
 
 
-def test_a_long_pdf_on_the_trial_builds_its_first_pages(trial_client):
+def test_a_long_pdf_on_the_trial_builds_its_first_pages(trial_client, monkeypatch):
     client, t = trial_client
     r = _inspect(client, t, _pdf(14))
     assert r.status_code == 200, r.text
     ins = r.json()
     assert ins["page_count"] == 14 and ins["trial"]["pages"] == 10
+    # the later pages are blurred by the worker, never while the person waits on "Start building"
+    blur = trial.locked_copy
+    monkeypatch.setattr(trial, "locked_copy", lambda *a: pytest.fail("blurred inside the request"))
     r = _create(client, t, ins)
     assert r.status_code == 201, r.text
+    monkeypatch.setattr(trial, "locked_copy", blur)
     import uuid
 
     from app.models import ReportVersion, SourceFile
@@ -113,6 +121,12 @@ def test_a_long_pdf_on_the_trial_builds_its_first_pages(trial_client):
         src = s.get(SourceFile, v.source_file_id)
         sha = v.source_sha256
         assert src.page_count == 10
+        job = s.execute(text("SELECT kind, payload FROM jobs WHERE kind = 'trial.locked_copy'")).one()
+        first = s.execute(text("SELECT kind FROM jobs ORDER BY run_after LIMIT 1")).scalar()
+    assert first == "pipeline.extract"                               # the build isn't kept waiting
+    assert trial.download_key(ctx, sha) == source_key(sha)           # until then: the pages built, no more
+    assert trial_locked_copy(ctx, job.payload) == {"stored": True}
+    assert trial_locked_copy(ctx, job.payload) == {"stored": False}  # there already
     assert trial.download_key(ctx, sha) == trial.locked_key(sha)
     assert pymupdf.open(stream=storage.get(ctx, trial.locked_key(sha)), filetype="pdf").page_count == 14
 

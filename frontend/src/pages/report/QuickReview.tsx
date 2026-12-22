@@ -44,6 +44,14 @@ async function saveTheOldWay(base: string, items: Item[]): Promise<{ decided: nu
 }
 
 type Choice = { action: "undecided" } | { action: "confirm" } | { action: "edit"; value: string } | { action: "not_a_figure" } | { action: "skip" };
+
+/** "Mark the rest as right": every item not decided yet becomes right in one click. Whatever the
+ *  person already chose (a wrong figure, a typed value, one left open) stays as it is. */
+export function markRest(choice: Record<string, Choice>, keys: string[]): Record<string, Choice> {
+  const out = { ...choice };
+  for (const k of keys) if ((out[k]?.action ?? "undecided") === "undecided") out[k] = { action: "confirm" };
+  return out;
+}
 interface AiState { last: { status: string } | null }
 
 /**
@@ -51,7 +59,8 @@ interface AiState { last: { status: string } | null }
  * spot in the PDF next to what we read. Nothing starts decided: each item is one a check found
  * doubtful, so the reviewer marks each Correct or Wrong (typing the right value, or saying it
  * isn't a number). Items marked "Correct" by default were approved by one click without anyone
- * looking, wrong figures included. One click saves every decision made, with at most one rebuild;
+ * looking, wrong figures included. A person can still mark all the rest right in one click (a
+ * choice they make, shown on every card before it is saved). One click saves every decision made, with at most one rebuild;
  * an item not decided yet stays open (and, if it stops publishing, still stops it).
  */
 /** Where a text check's item is: what the PDF prints there and what the web page says (the API's
@@ -236,7 +245,8 @@ export default function QuickReview({ tenantId, report, version, onShowAll, onDo
             </p>;
           })()}
           <p className="muted small">Everything we'd like you to look at is here, in one list. Each picture is the spot in your PDF (outlined in red).
-            {" "}Compare each one with your PDF and mark it <strong>Correct</strong> or <strong>Wrong</strong>: nothing is approved until you choose. Then save once.</p>
+            {" "}Compare each one with your PDF and mark it <strong>Correct</strong> or <strong>Wrong</strong>: nothing is approved until you choose. Then save once.
+            {tally.open > 1 && <>{" "}If they all look fine, use <strong>Mark all as right</strong> at the bottom.</>}</p>
         </div>
         <span className="btn-row">
           <button type="button" className="link small" onClick={() => setChoice({})} disabled={!Object.keys(choice).length}>Reset</button>
@@ -306,6 +316,12 @@ export default function QuickReview({ tenantId, report, version, onShowAll, onDo
           {tally.skip > 0 && <span className="muted">{tally.skip} left open</span>}
           {tally.missing > 0 && <span className="error">Type the right value for {tally.missing} item{tally.missing === 1 ? "" : "s"}</span>}
         </span>
+        {tally.open > 1 && (
+          <button type="button" className="qr-all" disabled={locked || save.isPending}
+            onClick={() => setChoice((m) => markRest(m, shown.map((g) => g.key)))}>
+            ✓ {tally.open === shown.length ? `Mark all ${shown.length} as right` : `Mark the other ${tally.open} as right`}
+          </button>
+        )}
         <Button className="primary qr-go" disabled={blocked || save.isPending} busy={save.isPending} busyLabel="Saving" onClick={() => save.mutate()}>{label}</Button>
       </div>
     </section>

@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextvars
 import copy
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -951,6 +952,26 @@ def _rgb_change_counts(was: bytes, now: bytes) -> list[int]:
     return counts
 
 
+# What was measured on the PDF's own pages while its web page is built ({question: yes or no}). The
+# answers depend on the PDF alone, never on the design, so app.pipeline keeps them beside the PDF
+# and the next build (a new design) asks nothing twice. None: nothing is kept.
+MEASURES: contextvars.ContextVar[dict[str, bool] | None] = contextvars.ContextVar("v2_measures", default=None)
+
+
+def _measured(what: str, *asked, answer) -> bool:
+    kept = MEASURES.get()
+    if kept is None:
+        return answer()
+    key = json.dumps([what, *asked], default=str)
+    if key not in kept:
+        kept[key] = bool(answer())
+    return kept[key]
+
+
+def _box_key(box) -> list[float]:
+    return [round(float(x), 3) for x in box]
+
+
 def picture_seen(pdf_bytes: bytes | None, n: int, p) -> bool:
     """Whether page `n` shows picture piece `p`: its place drawn with it and drawn without it (its file
     blanked) differ in UNSEEN_SHARE of it or more. A picture the page clips away shows nothing (a
@@ -1014,6 +1035,12 @@ def _layers_on(p, page: list) -> float:
         if cutouts._area(inter) > 0:
             boxes.append(inter)
     return cutouts._union_area(boxes, box) / max(cutouts._area(box), 1e-9) if boxes else 0.0
+
+
+def _seen(pdf_bytes: bytes | None, n: int, p) -> bool:
+    """picture_seen, asked once per picture of a PDF (MEASURES)."""
+    return _measured("seen", n, int((p.data or {}).get("xref") or 0), _box_key(p.bbox),
+                     answer=lambda: picture_seen(pdf_bytes, n, p))
 
 
 def printed_unlike_file(src, n: int, p, data: bytes, words: list) -> bool:
@@ -1103,7 +1130,8 @@ def composed_pictures(doc: dict, pp: dict, pdf_bytes: bytes | None, images: dict
                     import pymupdf
                     src = pymupdf.open(stream=pdf_bytes, filetype="pdf")
                 words = [q for q in page if q.kind == "text"]
-                if printed_unlike_file(src, n, p, data, words):
+                if _measured("unlike", n, _box_key(p.bbox), hashlib.sha256(data).hexdigest(), [_box_key(w.bbox) for w in words],
+                             answer=lambda: printed_unlike_file(src, n, p, data, words)):  # noqa: B023 - asked here and now
                     b["printed_look"] = True
                     out.append(b["id"])
     finally:
@@ -1192,7 +1220,7 @@ def unseen_pictures(doc: dict, pp: dict, pdf_bytes: bytes | None, units: dict | 
                     if p is None or p.kind != "image":
                         continue
                     r = pymupdf.Rect(p.bbox)
-                    if any(c.intersects(r) and not (c + (-1, -1, 1, 1)).contains(r) for c in clips) and not picture_seen(pdf_bytes, n, p):
+                    if any(c.intersects(r) and not (c + (-1, -1, 1, 1)).contains(r) for c in clips) and not _seen(pdf_bytes, n, p):
                         out.add(p.id)
                 if out:
                     b["images"] = [im for im in b["images"] if not (isinstance(im, dict) and im.get("id") in out)]
@@ -1467,7 +1495,7 @@ def _heading_cards(s: dict, n: int, mine: list, on_page: dict, units: dict, pp: 
                         or not 0 <= hb[1] + CARD_SLACK - p.bbox[3] <= CARD_NEAR * (hb[3] - hb[1]) + CARD_SLACK:
                     continue
                 if any(boxes[y] and cutouts._area(cutouts._inter(p.bbox, boxes[y])) > CARD_OVER * cutouts._area(p.bbox)
-                       for y in range(len(boxes)) if y != x) or not picture_seen(pdf_bytes, n, p):
+                       for y in range(len(boxes)) if y != x) or not _seen(pdf_bytes, n, p):
                     continue
                 pic = {"id": f"{g[0]['id']}p", "type": "image", "image_kind": "photo", "ids": [p.id],
                        "images": [{"id": p.id, "file": p.data.get("file"), "bbox": list(p.bbox), "xref": p.data.get("xref")}],
@@ -1577,7 +1605,9 @@ def faded_blocks(doc: dict, pp: dict, pdf_bytes: bytes, units: dict) -> None:
             continue
         on_page = {p.id: p for p in pp[n]}
         words = [on_page[i] for i in b.get("ids") or [] if i in on_page and on_page[i].kind == "text"]
-        if words and all(_faded(src[n - 1], w.bbox, w.data.get("colour")) for w in words):
+        if words and all(_measured("faded", n, _box_key(w.bbox), w.data.get("colour"),
+                                   answer=lambda: _faded(src[n - 1], w.bbox, w.data.get("colour")))  # noqa: B023 - asked here and now
+                         for w in words):
             content = {i for o in blocks if o is not b for i in o.get("ids") or []}
             units[b["id"]] = _unit(n, words, pp[n], None, content, hf.get(n, set()) | heads, set())
 

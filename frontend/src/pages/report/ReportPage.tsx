@@ -187,7 +187,7 @@ export default function ReportPage() {
       {!v && !version.isError && <Loading label="Loading this version" />}
       {v && <ApplyChangesBar tenantId={tenantId!} report={r} version={v} />}
       {v && step === "verify" && <VerifyStep tenantId={tenantId!} report={r} version={v} onContinue={() => go("review")} />}
-      {v && step === "design" && <DesignStep tenantId={tenantId!} report={r} versionId={v.id} isAdmin={isAdmin} back={back} onDone={() => go("review")} />}
+      {v && step === "design" && <DesignStep tenantId={tenantId!} report={r} version={v} isAdmin={isAdmin} back={back} onDone={() => go("review")} />}
       {v && step === "review" && <ReviewStep tenantId={tenantId!} report={r} version={v} back={back} isAdmin={isAdmin}
         onDesign={() => go("design")} onContinue={() => go("publish")} />}
       {v && step === "publish" && <PublishStep tenantId={tenantId!} report={r} version={v} isAdmin={isAdmin} back={back} onGo={go} />}
@@ -197,7 +197,7 @@ export default function ReportPage() {
 
 type Back = { label: string; onClick: () => void } | undefined;
 
-function DesignStep({ tenantId, report, versionId, isAdmin, back, onDone }: { tenantId: string; report: Report; versionId: string; isAdmin: boolean; back: Back; onDone: () => void }) {
+function DesignStep({ tenantId, report, version, isAdmin, back, onDone }: { tenantId: string; report: Report; version: VersionDetail; isAdmin: boolean; back: Back; onDone: () => void }) {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const ws = useWorkspaceSlug();
@@ -239,15 +239,20 @@ function DesignStep({ tenantId, report, versionId, isAdmin, back, onDone }: { te
   const changed = !!draft?.dirty || logoChanged;
   return (
     <div className="stack">
-      <p className="muted small" style={{ margin: 0 }}>Only colours, fonts, spacing and your logo change. The figures, tables and structure stay the same.</p>
+      {version.edition === "exact"
+        ? <p className="callout info small" style={{ margin: 0 }}><strong>This report uses the Exact PDF look, so its pages stay exactly as printed.</strong> A
+            new design changes what's around them: the header, menu, buttons, links and footer.</p>
+        : <p className="muted small" style={{ margin: 0 }}>Only colours, fonts, spacing and your logo change. The figures, tables and structure stay the same.</p>}
       {err && <p className="error">{err}</p>}
       <Logo tenantId={tenantId} has={!!settings.data?.theme.logo} disabled={false}
         onChange={() => { setLogoChanged(true); qc.invalidateQueries({ queryKey: ["settings", tenantId] }); }} />
-      <DesignPicker tenantId={tenantId} reportId={report.id} versionId={versionId}
+      <DesignPicker tenantId={tenantId} reportId={report.id} versionId={version.id}
         keepOwnDesign={!!report.theme_override && report.design_source !== "pdf"} current={current} busy={apply.isPending} hideApply onDraftChange={setDraft}
         applyLabel="Use this design and rebuild the page" onApply={(theme, opts) => apply.mutate({ theme, ...opts })} />
       <WizardFooter back={back}
-        hint={changed ? "Your changes are applied when you continue, and the page is rebuilt in the new design." : "Keeping the current design. Change anything above to use a new one."}
+        hint={changed ? report.live_version_id
+          ? "Your changes go into a draft when you continue. Your live page stays as it is until you publish the draft."
+          : "Your changes are applied when you continue, and the page is rebuilt in the new design." : "Keeping the current design. Change anything above to use a new one."}
         next={changed
           ? { label: "Apply design & review →", busy: apply.isPending, busyLabel: "Applying the design",
               onClick: () => apply.mutate(draft ? { theme: draft.theme, mode: draft.mode } : { theme: current, mode: "logo" }) }
@@ -273,8 +278,11 @@ function ReviewStep({ tenantId, report, version, back, isAdmin, onDesign, onCont
           <button className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")}>Checks & issues{open ? ` (${open})` : ""}</button>
           <button className={tab === "data" ? "active" : ""} onClick={() => setTab("data")}>Extracted data</button>
         </div>
-        {isAdmin && !version.published_at && <button type="button" className="secondary small" onClick={onDesign}>Change the design</button>}
+        {isAdmin && (!version.published_at || version.is_live) && <button type="button" className="secondary small" onClick={onDesign}>Change the design</button>}
       </div>
+      {report.live_version_id && !version.published_at && (
+        <p className="callout info small" style={{ margin: 0 }}><strong>This is a draft. Your live page hasn't changed yet.</strong> Publish the draft to put these changes on it.</p>
+      )}
       {rebuilding && <div className="callout info row" style={{ gap: 10 }}><Spinner label="Rebuilding" /> Rebuilding the page. This view updates when it's ready.</div>}
       {tab === "page" && <PreviewTab tenantId={tenantId} report={report} version={version} hidePublish />}
       {tab === "issues" && <ValidationTab tenantId={tenantId} report={report} version={version} />}
@@ -316,7 +324,9 @@ function PublishStep({ tenantId, report, version, isAdmin, back, onGo }: { tenan
           hint={<>Your page is live. <Link to={workspacePath(ws)}>Back to all reports</Link></>}
           extra={<>
             {isAdmin && version.schema_sha256 && <Button className="secondary" busy={editCopy.isPending} busyLabel="Making a copy to edit"
-              title="Change the design or figures in a copy; the live page stays until you publish it" onClick={() => editCopy.mutate(version.id)}>Edit this page</Button>}
+              title="Change the figures or the design in a copy; the live page stays until you publish it" onClick={() => editCopy.mutate(version.id)}>Edit this page</Button>}
+            {isAdmin && version.schema_sha256 && <button type="button" className="secondary" onClick={() => onGo("design")}
+              title="Pick new colours and fonts; the live page stays until you publish them">Change the design</button>}
             {copyErr && <span className="error small" role="alert">{copyErr}</span>}
             {overviewUrl && <a className="button secondary" href={overviewUrl} target="_blank" rel="noreferrer">View overview ↗</a>}
             {liveUrl && <button type="button" className="secondary" onClick={copy} aria-live="polite">{copied ? <><IconCheck size={14} /> Copied</> : "Copy link"}</button>}

@@ -6,12 +6,12 @@ import { fileURLToPath } from "node:url";
 import { createServer } from "vite";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
-let vite, polling, ApiError, QueryClient, QueryObserver;
+let vite, polling, ApiError, failureText, QueryClient, QueryObserver;
 before(async () => {
   globalThis.window ??= globalThis;      // React Query only polls in a browser
   vite = await createServer({ root, logLevel: "error", server: { middlewareMode: true, hmr: false }, appType: "custom" });
   polling = await vite.ssrLoadModule("/src/polling.ts");
-  ({ ApiError } = await vite.ssrLoadModule("/src/api.ts"));
+  ({ ApiError, failureText } = await vite.ssrLoadModule("/src/api.ts"));
   ({ QueryClient, QueryObserver } = await import("@tanstack/react-query"));
 });
 after(() => vite?.close());
@@ -56,4 +56,10 @@ test("a finished report recovers by itself once the server is back", async (t) =
   const n = calls; await go(20000);
   assert.equal(calls, n, "and polling has stopped again");
   stop(); client.clear();
+});
+
+test("a busy server is named as such, and the server's own words always win", () => {
+  assert.match(failureText(502, {}, "Something went wrong."), /server is busy/);
+  assert.equal(failureText(503, { detail: "The database is away." }, "x"), "The database is away.");
+  assert.equal(failureText(500, {}, "Something went wrong."), "Something went wrong.");
 });
