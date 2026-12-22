@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
 
 import pytest
@@ -92,7 +93,7 @@ def test_old_report_section_and_download_addresses_reach_localized_public_conten
     assert origin+public_urls.report_path(BASE) in client.get(mount+"/").text
     assert origin+public_urls.report_path(BASE+"report.md") in client.get(mount+"/llms.txt").text
     sitemap = client.get(mount+"/sitemap.xml").text
-    assert f"<loc>{canonical}</loc>" in sitemap and f"<loc>{origin}/archive/</loc>" in sitemap
+    assert f"<loc>{canonical}</loc>" in sitemap and f"<loc>{origin}/archive/</loc>" not in sitemap
     for missing in ("/fr-fr"+CHAPTER, "/en-us/unknown/", "/en-us/llms.txt"):
         response = client.get(mount+missing)
         assert response.status_code == 404 and f'class="home" href="{mount}/"' in response.text
@@ -190,10 +191,11 @@ def test_reports_named_archive_or_latest_leave_workspace_navigation_and_sitemap_
     locs = ["/", "/latest/", "/archive/", "/archive/", "/latest/"]
     blobs["sitemap.xml"] = ("<urlset>" + "".join(f"<url><loc>{ORIGIN}{p}</loc></url>" for p in locs) + "</urlset>").encode()
     sitemap = client.get("/sitemap.xml").text
-    for expected in ("/", "/archive/", "/en-us/archive/", "/en-us/latest/"):
+    for expected in ("/", "/en-us/archive/", "/en-us/latest/"):
         assert sitemap.count(f"<loc>{site.origin}{expected}</loc>") == 1
-    # the workspace /latest/ only redirects to the newest report, so it isn't listed as a page
-    assert f"<loc>{site.origin}/latest/</loc>" not in sitemap and sitemap.count("<url>") == 4
+    # the workspace /latest/ only redirects to the newest report and /archive/ only lists reports the
+    # sitemap already has, so neither is listed; the reports of those names are
+    assert not re.search(rf"<loc>{re.escape(site.origin)}/(latest|archive)/</loc>", sitemap) and sitemap.count("<url>") == 3
 
 
 def test_declared_workspace_assets_under_a_report_prefix_keep_their_workspace_address():

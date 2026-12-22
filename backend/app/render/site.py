@@ -3568,11 +3568,12 @@ def preview_archive_page(archive: dict, *, theme: dict, disclaimer: str | None, 
                          back_href: str) -> str:
     """The archive page for a report's preview (see reports.preview_archive): the live site's
     archive page, with this report marked and a link back to it."""
+    from app.render import site_index
     company = archive["company"]
     return _ENV.get_template("index.html").render(
-        **_site_index_common(company, theme, disclaimer, logo_src, PREVIEW_ARCHIVE_CSS),
-        heading=f"{company}: report archive", latest=None, reports=archive["reports"], back_href=back_href,
-        more_note=archive["more_note"], page_title=f"Report archive \u00b7 {company}",
+        **_site_index_common(company, theme, disclaimer, logo_src, site_index.CSS + PREVIEW_ARCHIVE_CSS),
+        heading=f"{company} report archive", reports=[site_index.named(r, company) for r in archive["reports"]],
+        back_href=back_href, more_note=archive["more_note"], page_title=f"Report archive \u00b7 {company}",
         description=f"All reports published by {company}.", canonical_path="/archive/")
 
 
@@ -3581,41 +3582,37 @@ def preview_archive_overlay(archive: dict, *, theme: dict) -> str:
     page, placed before its footer, that the Archive link (#ppdf-archive) shows in place of the
     report — between the site's header and footer, as on the real archive page, with the header
     kept in view — and "Back to the report" or "Latest results" (#) hides again."""
+    from app.render import site_index
     page = preview_archive_page(archive, theme=theme, disclaimer=None, logo_src=None, back_href="#")
     body = page.split('<main id="main">', 1)[1].rsplit("</main>", 1)[0]       # base.html's <main>
-    return ("<style>" + PREVIEW_ARCHIVE_CSS + ".ppdf-archive{display:none;scroll-margin-top:100vh}.ppdf-archive:target{display:block}"
+    return ("<style>" + site_index.LIST_CSS + PREVIEW_ARCHIVE_CSS + ".ppdf-archive{display:none;scroll-margin-top:100vh}.ppdf-archive:target{display:block}"
             "body:has(.ppdf-archive:target) main{display:none}</style>"
             f'<section id="ppdf-archive" class="ppdf-archive" aria-label="Archive">{body}</section>')
 
 
 def render_site_index(company: str, reports: list[dict], *, theme: dict, disclaimer: str | None,
-                      robots_policy: str, logo_src: str | None = None) -> dict[str, bytes]:
+                      robots_policy: str, logo_src: str | None = None, share: dict | None = None) -> dict[str, bytes]:
     """Tenant-level pages: home, /archive/, /latest/ (served dynamically), sitemap,
-    robots.txt, llms.txt. `reports` = live reports, newest first, each
-    {path, period_label, type_label, sections: [slug...], lastmod}."""
+    robots.txt, llms.txt. `reports` = live reports, newest first, each {base, period_label,
+    type_label, lastmod} and what reports.rebuild_site knows of its kind, pages, cover and
+    chapters. `share`: the picture shown when the site is shared ({href})."""
+    from app.render import site_index
     common = _site_index_common(company, theme, disclaimer, logo_src)
     for r in reports:
         r["path"] = f"{ORIGIN_PLACEHOLDER}{r['base']}"
-    latest = reports[0] if reports else None
-    files = {
-        "index.html": _ENV.get_template("index.html").render(
-            **common, heading=company, latest=latest, reports=reports, page_title=f"{company} · Investor reports",
-            description=f"Reports published by {company}, readable on the web with figures taken unchanged from the PDF.",
-            canonical_path="/").encode(),
-        "archive/index.html": _ENV.get_template("index.html").render(
-            **common, heading=f"{company}: report archive", latest=None, reports=reports,
-            page_title=f"Report archive · {company}", description=f"All reports published by {company}.",
-            canonical_path="/archive/").encode(),
+        r["pdf"] = f"{r['path']}source.pdf"
+    return {
+        **site_index.pages(company, reports, env=_ENV, common=common, origin=ORIGIN_PLACEHOLDER, logo_src=logo_src, share=share),
         "sitemap.xml": _sitemap(reports).encode(),
         "robots.txt": robots_txt(robots_policy).encode(),
-        "llms.txt": _llms_txt(company, reports).encode(),
+        "llms.txt": site_index.llms_txt(company, reports, ORIGIN_PLACEHOLDER).encode(),
     }
-    return files
 
 
 def _sitemap(reports: list[dict]) -> str:
     """The site's web pages. The home, latest and archive pages change whenever a report is
-    published, so they carry the newest date. A report's Markdown copy (report.md) is listed in
+    published, so they carry the newest date. (/latest/ and /archive/ are dropped when the file is
+    served, public_urls.sitemap, which reads the workspace's pages from the start of this list.) A report's Markdown copy (report.md) is listed in
     llms.txt for AI tools, not here: it is the same text as the report's page."""
     newest = max((r["lastmod"] for r in reports if r.get("lastmod")), default=None)
     urls = [("/", newest), ("/latest/", newest), ("/archive/", newest)]
@@ -3629,18 +3626,6 @@ def _sitemap(reports: list[dict]) -> str:
         f"<url><loc>{ORIGIN_PLACEHOLDER}{html.escape(u)}</loc>{f'<lastmod>{lm}</lastmod>' if lm else ''}</url>"
         for u, lm in urls)
     return f'<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{body}</urlset>\n'
-
-
-def _llms_txt(company: str, reports: list[dict]) -> str:
-    lines = [f"# {company}", "",
-             f"> Investor reports from {company}. Each report page is a readable companion to the official PDF; "
-             "every figure is copied unchanged from the PDF and each page links to it.", "", "## Reports", ""]
-    for r in reports:
-        lines.append(f"- [{r['period_label']} {r['type_label']}]({ORIGIN_PLACEHOLDER}{r['base']}): "
-                     f"Markdown: {ORIGIN_PLACEHOLDER}{r['base']}report.md · Figures: {ORIGIN_PLACEHOLDER}{r['base']}figures.json")
-    lines += ["", "## Optional", "", f"- [Archive]({ORIGIN_PLACEHOLDER}/archive/)",
-              f"- [Sitemap]({ORIGIN_PLACEHOLDER}/sitemap.xml)"]
-    return "\n".join(lines) + "\n"
 
 
 # PLAN D9 presets. Retrieval/answer bots vs training crawlers.

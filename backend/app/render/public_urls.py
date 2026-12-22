@@ -11,8 +11,9 @@ from app.render.site import ORIGIN_PLACEHOLDER
 LOCALE = "en-us"
 PREFIX = "/" + LOCALE + "/"
 WORKSPACE_PAGES = frozenset(("/", "/archive/", "/latest/"))
-# Workspace pages that only redirect to a report: a sitemap lists pages, never redirects
-REDIRECT_PAGES = frozenset(("/latest/",))
+# Workspace pages a sitemap leaves out: /latest/ only redirects to a report, and /archive/ is a list
+# of reports the sitemap already names one by one.
+UNLISTED_PAGES = frozenset(("/latest/", "/archive/"))
 
 
 def report_path(path: str) -> str:
@@ -77,7 +78,7 @@ def sitemap(xml: str, origin: str) -> str:
         # The index writes the workspace pages first. A subsequent report may have that same raw path.
         if path in workspace_pages:
             workspace_pages.remove(path)
-            if path in REDIRECT_PAGES:
+            if path in UNLISTED_PAGES:
                 return ""
         else:
             path = report_path(path)

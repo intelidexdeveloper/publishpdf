@@ -1,0 +1,44 @@
+{#- The report site's home page: the newest report first, with its cover and contents, then the rest. #}
+{% extends "base.html" %}
+{% from "_site_list.html" import cover, facts, report_list %}
+{% block body_class %} site-page{% endblock %}
+{% block content %}
+<article class="site-home">
+  <header class="wrap sx-intro">
+    <h1>{{ company }} <span>{{ kind }}</span></h1>
+    {% if latest %}<p class="sx-lead">{{ lead }}</p>{% endif %}
+  </header>
+  {%- if latest %}
+  <section class="wrap" aria-labelledby="latest-h">
+    <div class="sx-latest">
+      <div class="sx-latest-text">
+        <p class="sx-eyebrow">Latest report{% if latest.period %} <span>{{ latest.period }}</span>{% endif %}</p>
+        <h2 id="latest-h"><a href="{{ latest.path }}">{{ latest.title }}</a></h2>
+        <p class="sx-facts">{{ facts(latest, period=False) }}</p>
+        <p class="sx-actions"><a class="btn btn-primary" href="{{ latest.path }}">Read the report <span class="arr" aria-hidden="true">&rarr;</span></a>
+          {%- if latest.pdf %} <a class="btn" href="{{ latest.pdf }}" download>Download PDF</a>{% endif %}</p>
+        {%- if latest.chapters %}
+        <div class="sx-inside">
+          <h3>In this report</h3>
+          <ul>{% for c in latest.chapters %}<li><a href="{{ c.path }}">{{ c.title }}</a></li>{% endfor %}</ul>
+        </div>
+        {%- endif %}
+      </div>
+      <a class="sx-latest-cover" href="{{ latest.path }}" tabindex="-1">{{ cover(latest, eager=True) }}</a>
+    </div>
+  </section>
+  {%- if earlier %}
+  <section class="wrap sx-more" aria-labelledby="more-h">
+    <h2 id="more-h">Earlier reports</h2>
+    {{ report_list(earlier, tag="h3", shelf=True) }}
+    {%- if total > earlier|length + 1 %}
+    <nav aria-label="Site"><a class="btn" href="{{ origin }}/archive/">See all {{ total }} reports <span class="arr" aria-hidden="true">&rarr;</span></a></nav>
+    {%- endif %}
+  </section>
+  {%- endif %}
+  {%- else %}
+  <p class="wrap">No reports have been published yet.</p>
+  {%- endif %}
+</article>
+{% endblock %}
+{% block footer_site %}{% include "_site_footer.html" %}{% endblock %}

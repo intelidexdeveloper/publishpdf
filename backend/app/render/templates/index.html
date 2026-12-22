@@ -1,25 +1,24 @@
+{#- /archive/: every published report. (Also shown in a report's previews: site.preview_archive_page.) #}
 {% extends "base.html" %}
-{% from "_macros.html" import meta with context %}
+{% from "_site_list.html" import report_list %}
+{% block body_class %} site-page{% endblock %}
 {% block content %}
 <article class="site-index wrap">
   {%- if back_href %}
   <p class="archive-back"><a href="{{ back_href }}">&larr; Back to the report</a></p>
   {%- endif %}
   <h1>{{ heading }}</h1>
-  {%- if latest %}
-  <section class="latest" aria-labelledby="latest-h">
-    <h2 id="latest-h">Latest results</h2>
-    <p><a class="card" href="{{ latest.path }}"><strong>{{ meta("period_label", latest.period_label) }} {{ latest.type_label }}</strong></a></p>
-  </section>
+  {%- if lead %}
+  <p class="sx-lead">{{ lead }}</p>
   {%- endif %}
-  <section aria-labelledby="archive-h">
-    <h2 id="archive-h">All reports</h2>
-    {%- if reports %}
-    <ul class="archive">{% for r in reports %}<li><a href="{{ r.path }}"{% if r.new_tab %} target="_blank" rel="noopener"{% endif %}>{{ meta("period_label", r.period_label) }} {{ r.type_label }}{% if r.note %}<span class="archive-note">{{ r.note }}</span>{% endif %}</a></li>{% endfor %}</ul>
-    {%- if more_note %}
-    <p class="archive-more">{{ more_note }}</p>
-    {%- endif %}
-    {%- else %}<p>No reports have been published yet.</p>{% endif %}
-  </section>
+  {%- if reports %}
+  {{ report_list(reports) }}
+  {%- if more_note %}
+  <p class="archive-more">{{ more_note }}</p>
+  {%- endif %}
+  {%- else %}
+  <p>No reports have been published yet.</p>
+  {%- endif %}
 </article>
 {% endblock %}
+{% block footer_site %}{% include "_site_footer.html" %}{% endblock %}

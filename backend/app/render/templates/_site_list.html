@@ -1,0 +1,32 @@
+{#- One published report in a list: its cover, name, when it was added, and its PDF. The report's
+    name is the only link to its page (the whole row opens it), so a crawler reads one clear link. -#}
+{%- macro cover(r, eager=False) -%}
+{%- if r.cover -%}
+<img src="{{ r.cover.href }}" width="{{ r.cover.w }}" height="{{ r.cover.h }}" alt="Cover of {{ r.name }}"{% if not eager %} loading="lazy"{% else %} fetchpriority="high"{% endif %} decoding="async">
+{%- else -%}
+<span class="sx-nocover" aria-hidden="true"><span>{{ r.title }}</span></span>
+{%- endif -%}
+{%- endmacro -%}
+
+{%- macro facts(r, period=True) -%}
+{%- if period and r.period %}<span>{{ r.period }}</span> {% endif -%}
+{%- if r.pages %}<span>{{ r.pages }}-page PDF</span> {% endif -%}
+{%- if r.added %}<span>Added <time datetime="{{ r.lastmod }}">{{ r.added }}</time></span>{% endif -%}
+{%- endmacro -%}
+
+{%- macro report_list(reports, tag="h2", shelf=False) -%}
+<ul class="{{ 'sx-shelf' if shelf else 'sx-rows' }}">
+{%- for r in reports %}
+  <li class="sx-item">
+    <div class="sx-art">{{ cover(r) }}</div>
+    <div class="sx-text">
+      <{{ tag }} class="sx-name"><a href="{{ r.path }}"{% if r.new_tab %} target="_blank" rel="noopener"{% endif %}>{{ r.title }}{% if r.note %}<span class="archive-note">{{ r.note }}</span>{% endif %}</a></{{ tag }}>
+      <p class="sx-facts">{{ facts(r) }}</p>
+      {%- if r.pdf %}
+      <p class="sx-pdf"><a href="{{ r.pdf }}" download aria-label="Download {{ r.name }} as a PDF">Download PDF</a></p>
+      {%- endif %}
+    </div>
+  </li>
+{%- endfor %}
+</ul>
+{%- endmacro -%}

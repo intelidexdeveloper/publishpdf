@@ -8,6 +8,7 @@ every read and write to the tenant.
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import logging
 import re
@@ -1318,7 +1319,7 @@ def site_nav(s: Session, ctx: Context, report: Report, v: ReportVersion | None =
     m = (v.schema_json or {}).get("metadata") if v else None
     named = docmeta.listing_labels(m) if m else (None, None)     # (as the PDF names it: docmeta)
     latest = {"report_id": str(report.id), "period_label": named[0], "type_label": named[1],
-              "fiscal_year": m["fiscal_year"] if m else None, "period": m["period"] if m else None,
+              "kind_named": bool(m) and docmeta.legacy(m), "fiscal_year": m["fiscal_year"] if m else None, "period": m["period"] if m else None,
               "published": bool(v and v.published_at and report.live_version_id == v.id)}
     archive = []
     for r, lv in _live_reports(s):
@@ -1326,7 +1327,7 @@ def site_nav(s: Session, ctx: Context, report: Report, v: ReportVersion | None =
             continue
         lm = lv.schema_json["metadata"]
         lp, lt = docmeta.listing_labels(lm)
-        archive.append({"report_id": str(r.id), "period_label": lp, "type_label": lt,
+        archive.append({"report_id": str(r.id), "period_label": lp, "type_label": lt, "kind_named": docmeta.legacy(lm),
                         "fiscal_year": lm["fiscal_year"], "period": lm["period"],
                         "url": origin + report_path(site.report_base_path(lm)),
                         "published_at": lv.published_at.isoformat() if lv.published_at else None})
@@ -1338,9 +1339,11 @@ def preview_archive(nav: dict, this_href: str) -> dict:
     company's published reports (opening in a new tab) with this report in its place, marked."""
     me = nav["latest"]
     mine = {"path": this_href, "period_label": me["period_label"], "type_label": me["type_label"],
+            "kind_named": me.get("kind_named"),
             "note": "This report" if me["published"] else "This report \u00b7 not published yet",
             "order": (me["fiscal_year"], _period_order(me["period"]), "~")}      # "~": after any date
     others = [{"path": a["url"], "period_label": a["period_label"], "type_label": a["type_label"], "new_tab": True,
+               "kind_named": a.get("kind_named"),
                "order": (a["fiscal_year"], _period_order(a["period"]), a["published_at"] or "")} for a in nav["archive"]]
     reports = sorted(others + [mine], key=lambda e: e["order"], reverse=True)
     return {"company": nav["company"], "reports": reports,
@@ -1352,6 +1355,20 @@ def manifest_missing_live(s: Session, manifest: dict | None) -> bool:
     would answer "Not found" though the dashboard shows it live)."""
     paths = (manifest or {}).get("paths", {})
     return any(site.report_base_path(v.schema_json["metadata"]) not in paths for _, v in _live_reports(s))
+
+
+_CONTENTS_LINK = re.compile(r'<a href="(' + re.escape(site.ORIGIN_PLACEHOLDER) + r'[^"#]+)"[^>]*>(.*?)</a>', re.S)
+
+
+def _chapters(home: str, base: str, section_pages: list[str]) -> list[dict]:
+    """The report's own web pages, named and ordered as the contents list on its first page has them."""
+    nav = re.search(r'<nav class="web-rail".*?</nav>', home, re.S)
+    listed, out = set(section_pages), {}
+    for href, label in _CONTENTS_LINK.findall(nav[0] if nav else ""):
+        title = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", label)).split())
+        if href.removeprefix(site.ORIGIN_PLACEHOLDER) in listed and title:
+            out.setdefault(href, title)
+    return [{"path": p, "title": t} for p, t in out.items()]
 
 
 def rebuild_site(s: Session, ctx: Context) -> dict:
@@ -1368,7 +1385,9 @@ def rebuild_site(s: Session, ctx: Context) -> dict:
     theme, _ = effective_theme(st)
     reports = s.scalars(select(Report).where(Report.deleted_at.is_(None),
                                              Report.live_version_id.is_not(None))).all()
-    entries = []
+    from app import site_covers, trial
+    entries: list[dict] = []
+    newest_cover = None
     paths: dict[str, dict] = {}
     for r, v in _live_reports(s):
         m = v.schema_json["metadata"]
@@ -1378,8 +1397,8 @@ def rebuild_site(s: Session, ctx: Context) -> dict:
             paths["/" + rel] = {"key": v.bundle_key + rel, "report_id": str(r.id), "version_id": str(v.id)}
             if rel.endswith("/index.html"):
                 paths["/" + rel[: -len("index.html")]] = paths["/" + rel]
-        from app import trial
-        paths[base + "source.pdf"] = {"key": trial.download_key(ctx, v.source_sha256), "report_id": str(r.id),
+        pdf_key = trial.download_key(ctx, v.source_sha256)
+        paths[base + "source.pdf"] = {"key": pdf_key, "report_id": str(r.id),
                                       "version_id": str(v.id), "content_type": "application/pdf"}
         prefix = base.lstrip("/")
         # A long report is split into one page per section (<base><slug>/index.html); list those
@@ -1388,7 +1407,21 @@ def rebuild_site(s: Session, ctx: Context) -> dict:
                                if rel.startswith(prefix) and rel.endswith("/index.html")
                                and rel not in (prefix + "index.html", prefix + "overview/index.html"))
         lp, lt = docmeta.listing_labels(m)
-        entries.append({"base": base, "period_label": lp, "type_label": lt,
+        pic = site_covers.cover(ctx, v.source_sha256)
+        if pic:
+            paths[base + "cover.webp"] = {"key": pic["key"], "report_id": str(r.id), "version_id": str(v.id),
+                                          "content_type": "image/webp"}
+        chapters: list[dict] = []
+        if not entries:             # the newest report: shown on the home page with its cover and contents
+            newest_cover = pic
+            if section_pages:
+                chapters = _chapters(storage.get(ctx, v.bundle_key + prefix + "index.html").decode(), base, section_pages)
+        # A trial's download is the whole PDF with its later pages locked: its length isn't what was read.
+        pages = (m.get("source_pdf") or {}).get("page_count") if pdf_key == source_key(v.source_sha256) else None
+        entries.append({"report_type": m.get("report_type"), "kind_named": docmeta.legacy(m), "pages": pages,
+                        "cover": pic and {"href": f"{site.ORIGIN_PLACEHOLDER}{base}cover.webp", "w": pic["w"], "h": pic["h"]},
+                        "chapters": chapters,
+                        "base": base, "period_label": lp, "type_label": lt,
                         "has_landing": (base.lstrip("/") + "overview/index.html") in files,
                         "sections": [sec["slug"] for sec in v.schema_json["sections"]],
                         "section_pages": section_pages,
@@ -1396,7 +1429,11 @@ def rebuild_site(s: Session, ctx: Context) -> dict:
                         "sort": _archive_order(m, v.published_at),
                         "report_id": str(r.id)})
     company = reports[0].company_name if reports else tenant.name
+    share = site_covers.share_card(ctx, theme, newest_cover["key"]) if newest_cover else None
+    # (named by what it shows: link previews keep a picture's address for weeks)
+    share_path = f"/assets/share-{hashlib.sha256(share).hexdigest()[:12]}.jpg" if share else None
     index_files = site.render_site_index(company, [dict(e) for e in entries], theme=theme,
+                                         share=share_path and {"href": site.ORIGIN_PLACEHOLDER + share_path},
                                          disclaimer=effective_disclaimer(st), robots_policy=st.robots_policy,
                                          logo_src=logo_src(theme))
     storage.put_many(ctx, [(SITE_INDEX_PREFIX + rel, data, "application/octet-stream") for rel, data in index_files.items()])
@@ -1404,6 +1441,9 @@ def rebuild_site(s: Session, ctx: Context) -> dict:
         paths["/" + rel] = {"key": SITE_INDEX_PREFIX + rel}
         if rel.endswith("index.html"):
             paths["/" + rel[: -len("index.html")]] = paths["/" + rel]
+    if share and share_path:
+        storage.put(ctx, SITE_INDEX_PREFIX + "share.jpg", share, "image/jpeg")
+        paths[share_path] = {"key": SITE_INDEX_PREFIX + "share.jpg", "content_type": "image/jpeg"}
     if theme.get("logo") and theme["logo"].get("key"):
         paths["/assets/" + theme["logo"]["key"].split("/")[-1]] = {"key": theme["logo"]["key"]}
     manifest = {"generated_at": _now().isoformat(), "paths": paths,

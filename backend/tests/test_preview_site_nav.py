@@ -136,7 +136,7 @@ def test_design_preview_archive_lists_the_companys_published_reports(admin_clien
     rid = _report(client, t, "q2", publish=False)
     html = _design_preview(client, t, rid)
     archive = html[html.index('id="ppdf-archive"'):]
-    items = re.findall(r"<li>(.*?)</li>", archive, re.S)
+    items = re.findall(r"<li[^>]*>(.*?)</li>", archive, re.S)
     texts = [re.sub(r"<[^>]+>", " ", li).split() for li in items]
     assert [" ".join(x[:3]) for x in texts] == ["Q3 FY2026 results", "Q2 FY2026 results", "Q1 FY2026 results"]
     assert NOT_YET in items[1] and 'href="#"' in items[1]                         # this report, in its place

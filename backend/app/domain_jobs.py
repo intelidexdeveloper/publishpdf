@@ -11,7 +11,8 @@ from sqlalchemy import select
 
 from app.config import get_settings
 from app import audit, db, domains, emailer, jobs
-from app.models import Domain, Membership, Tenant, User
+from app.models import Domain, Membership, Report, Tenant, User
+from app.render import site_index
 from app.reports import rebuild_site
 from app.tenancy import Context, system_context, worker_context
 
@@ -127,6 +128,33 @@ def schedule_due_checks(now: datetime | None = None) -> int:
                          max_attempts=1)
         n += 1
     return n
+
+
+@jobs.handler("site.refresh")
+def refresh_site_job(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
+    with db.session(ctx) as s:
+        return {"reports": len(rebuild_site(s, ctx)["reports"])}
+
+
+_REFRESHED: set[int] = set()          # designs this process has already queued
+
+
+@jobs.periodic(300)
+def refresh_sites() -> int:
+    """A site's home page, archive and llms.txt are files written at a publish or a settings save,
+    so a new design would reach a live site only at its next one. Rebuild each site with a published
+    report once per design (site_index.DESIGN): the job's key makes a second one a no-op."""
+    if site_index.DESIGN in _REFRESHED:
+        return 0
+    with db.session(system_context()) as s:
+        tenants = s.scalars(select(Report.tenant_id).where(Report.deleted_at.is_(None),
+                                                           Report.live_version_id.is_not(None)).distinct()).all()
+    for tid in tenants:
+        ctx = worker_context(tid)
+        with db.session(ctx) as s:
+            jobs.enqueue(s, ctx, "site.refresh", {}, idempotency_key=f"site.refresh:{site_index.DESIGN}")
+    _REFRESHED.add(site_index.DESIGN)
+    return len(tenants)
 
 
 @jobs.periodic(240)
