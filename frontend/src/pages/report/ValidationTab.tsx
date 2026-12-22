@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, ApiError, CHECK_LABEL, post, toDecide, useTenantRole, type Issue, type Report, type VersionDetail } from "../../api";
 import { useMe } from "../../App";
+import { pollWhile } from "../../polling";
 import PdfCrop from "../../components/PdfCrop";
 import PdfRegion from "../../components/PdfRegion";
 import { Button, SkeletonRows } from "../../components/Spinner";
@@ -200,7 +201,7 @@ export default function ValidationTab({ tenantId, report, version, embedded = fa
   // The API filters the list and works out each filter's options from the same rows.
   const q = useQuery({
     ...issuesQuery(tenantId, report.id, version, filters),
-    refetchInterval: processing ? 5000 : false,
+    refetchInterval: pollWhile<IssuesResp>(() => processing, 5000),
     placeholderData: keepPreviousData,
   });
   const issues = useMemo(() => (q.data?.issues ?? []).filter((i) => !(i.status === "open" && decided.has(i.id))), [q.data, decided]);

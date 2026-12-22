@@ -17,6 +17,7 @@ import { Button, Loading, Spinner } from "../../components/Spinner";
 import WizardFooter from "./WizardFooter";
 import { STEP, STEPS, type StepKey as Step } from "../../steps";
 import { reportPath, workspacePath } from "../../paths";
+import { lostTouch, pollWhile } from "../../polling";
 import { NotFound, useTenantId, useWorkspaceSlug } from "../../workspace";
 
 // The steps' names, numbers and order come from one definition (backend/app/steps.py).
@@ -59,7 +60,7 @@ export default function ReportPage() {
     queryKey: ["report", reportId],
     queryFn: () => api<Report>(`/api/tenants/${tenantId}/reports/${reportId}`),
     enabled: !!reportId,
-    refetchInterval: (q) => (q.state.data?.versions?.[0]?.status === "processing" ? 5000 : false),
+    refetchInterval: pollWhile<Report>((d) => d?.versions?.[0]?.status === "processing", 5000),
   });
   // The newest version has no ?version in the address; an older one is ?version=<its number>.
   const versions = report.data?.versions ?? [];
@@ -80,7 +81,7 @@ export default function ReportPage() {
     },
     enabled: !!versionId && !!reportId,
     // (every 3 s: often enough for the progress bar, and half the load on the server of 1.5 s)
-    refetchInterval: (q) => (q.state.data?.status === "processing" ? 3000 : false),
+    refetchInterval: pollWhile<VersionDetail>((d) => d?.status === "processing", 3000),
   });
   const v = version.data;
   useBuildDoneNotice(v, report.data ? `${report.data.company_name}: ${report.data.period_label}` : "Your report");
@@ -177,9 +178,11 @@ export default function ReportPage() {
         <p className="small muted">{designing ? "Change the colours and fonts of this page. It's rebuilt once, in the design you choose." : STEP[step as Step].help}</p>
       </div>
 
-      {(report.isError || version.isError) && (
+      {lostTouch(report.error) || lostTouch(version.error) ? (
         <p className="callout warn small" role="status">Lost touch with the server for a moment. Retrying automatically; nothing you've done is lost.</p>
-      )}
+      ) : v && (report.error ?? version.error) ? (
+        <p className="callout warn small" role="status">{(report.error ?? version.error)!.message}</p>
+      ) : null}
       {!v && version.isError && <p className="error">{version.error.message}</p>}
       {!v && !version.isError && <Loading label="Loading this version" />}
       {v && <ApplyChangesBar tenantId={tenantId!} report={r} version={v} />}

@@ -5,6 +5,7 @@ import { api, type Issue, type Me, type Report } from "./api";
 import { useMe } from "./App";
 import { Loading } from "./components/Spinner";
 import { APP_PAGES, OLD_PAGE_NAMES, reportPath, reportRef } from "./paths";
+import { pollWhile } from "./polling";
 import { cachedReports, rememberReports } from "./session";
 import { STEPS } from "./steps";
 
@@ -57,7 +58,7 @@ export function useReports(tenantId: string | undefined) {
     initialData: () => cachedReports<{ reports: Report[] }>(tenantId),
     initialDataUpdatedAt: 0,
     enabled: !!tenantId,
-    refetchInterval: (q) => (q.state.data?.reports.some((r) => r.status === "Processing") ? 5000 : false),
+    refetchInterval: pollWhile<{ reports: Report[] }>((d) => !!d?.reports.some((r) => r.status === "Processing"), 5000),
   });
 }
 

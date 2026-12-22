@@ -30,12 +30,15 @@ def _per_page_history(s, kind: str, start: float = 0.0) -> float | None:
     taking off the stage's fixed start-up (`start`, which `estimate` adds back once): without
     that, a short PDF's start-up counted as page time and every estimate after it ran long."""
     from sqlalchemy import select
-    from app.models import Job, ReportVersion
+    from app.models import Job, ReportVersion, SourceFile
     since = datetime.now(timezone.utc) - timedelta(days=HISTORY_DAYS)
     try:
         with s.begin_nested():
-            rows = s.execute(select(Job.started_at, Job.finished_at, ReportVersion.schema_json["metadata"]["source_pdf"]["page_count"])
+            # (page counts from source_files, never from schema_json: that would read up to 40 whole
+            # extractions, several MB each, and the progress screen asks for this every few seconds)
+            rows = s.execute(select(Job.started_at, Job.finished_at, SourceFile.page_count)
                              .join(ReportVersion, ReportVersion.id == Job.version_id)
+                             .join(SourceFile, SourceFile.id == ReportVersion.source_file_id)
                              .where(Job.kind == f"pipeline.{kind}", Job.status == "succeeded",
                                     Job.started_at.is_not(None), Job.finished_at.is_not(None), Job.created_at >= since)
                              .order_by(Job.created_at.desc()).limit(40)).all()
