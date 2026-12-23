@@ -1,8 +1,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { api, type Figure, type PageMapEntry, type Report, type Run, type SchemaDoc, type VersionDetail } from "../../api";
+import { api, useTenantRole, type Figure, type PageMapEntry, type Report, type Run, type SchemaDoc, type VersionDetail } from "../../api";
 import PdfRegion from "../../components/PdfRegion";
 import { Loading } from "../../components/Spinner";
+import { useMe } from "../../App";
+import FigureEditor from "./FigureEditor";
 
 const SECTION_LABEL: Record<string, string> = {
   highlights: "Highlights", profit_and_loss: "Profit and loss", balance_sheet: "Balance sheet", cash_flow: "Cash flow",
@@ -51,9 +53,14 @@ function pagesSummary(entries: PageMapEntry[]): string {
 export default function SchemaTab({ tenantId, report, version }: { tenantId: string; report: Report; version: VersionDetail }) {
   // The raw file is drawn only once the developer section is opened (it can be large).
   const [techOpen, setTechOpen] = useState(false);
-  const [sel, setSel] = useState<Figure | null>(null);
+  const [selId, setSelId] = useState<string | null>(null);
+  const setSel = (f: Figure | null) => setSelId(f?.id ?? null);
+  const { canEdit } = useTenantRole(useMe().data, tenantId);  // admins and editors
+  const editable = canEdit && version.published_at === null;
   const base = `/api/tenants/${tenantId}/reports/${report.id}/versions/${version.id}`;
-  const schema = useQuery({ queryKey: ["schema", version.id, version.schema_sha256], queryFn: () => api<SchemaDoc>(`${base}/schema`), enabled: !!version.schema_sha256 });
+  const schema = useQuery({ queryKey: ["schema", version.id, version.schema_sha256], queryFn: () => api<SchemaDoc>(`${base}/schema`), enabled: !!version.schema_sha256,
+    // after a correction the same version's data is read again: what's on screen stays meanwhile
+    placeholderData: (prev, q) => (q?.queryKey[1] === version.id ? prev : undefined) });
   const raw = useMemo(() => (schema.data ? JSON.stringify(schema.data, null, 2) : ""), [schema.data]);
   const pageMap = useQuery({
     queryKey: ["page-map", version.id, version.bundle_sha256],
@@ -66,10 +73,12 @@ export default function SchemaTab({ tenantId, report, version }: { tenantId: str
   if (schema.isError) return <p className="error">{schema.error.message}</p>;
   const s = schema.data;
   const figs = Object.values(s.figures);
+  const sel = selId ? s.figures[selId] ?? null : null;      // (always as it is now, also after a correction)
   const page = sel ? s.pages.find((p) => p.page === sel.source.page) : null;
 
   return (
     <div className="stack">
+      {editable && <p className="muted small" style={{ margin: 0 }}>Click any figure to see where it is in the PDF and correct it.</p>}
       <div className="toolbar">
         <span className="muted small">{figs.length} figures · {s.sections.length} sections · {s.pages.length} pages{pm.length > 0 && <> · on the web page: {pagesSummary(pm)}</>}</span>
       </div>
@@ -93,7 +102,7 @@ export default function SchemaTab({ tenantId, report, version }: { tenantId: str
           </div>
         </details>
       )}
-      <div className={sel ? "split" : ""}>
+      <div className={sel ? "split schema-split" : ""}>
           <div className="schema-tree">
             {s.sections.map((sec) => (
               <section key={sec.id} className="card">
@@ -137,6 +146,7 @@ export default function SchemaTab({ tenantId, report, version }: { tenantId: str
           {sel && page && (
             <aside className="card sticky" aria-label="Figure details">
               <div className="toolbar"><h2>About this figure</h2><button className="link" onClick={() => setSel(null)}>Close</button></div>
+              {editable && <FigureEditor key={sel.id} tenantId={tenantId} report={report} version={version} figure={sel} crop={false} />}
               <dl className="kv">
                 <dt>As printed</dt><dd><code>{sel.raw}</code></dd>
                 <dt>Read as</dt><dd>{sel.value ?? sel.iso ?? "–"}</dd>

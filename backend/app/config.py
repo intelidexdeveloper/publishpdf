@@ -300,6 +300,11 @@ class Settings(BaseSettings):
     # the Razorpay keys. A plan whose price isn't set shows no price and can't be paid for yet.
     plan_price_inr_starter: int | None = Field(default=None, alias="PLAN_PRICE_INR_STARTER")
     plan_price_inr_pro: int | None = Field(default=None, alias="PLAN_PRICE_INR_PRO")
+    # The page views a month each plan covers (app.traffic), whole numbers above 0, e.g. 50000. No
+    # default: a plan without one has no traffic limit, and its views are only shown.
+    plan_views_free: int | None = Field(default=None, alias="PLAN_VIEWS_FREE")
+    plan_views_starter: int | None = Field(default=None, alias="PLAN_VIEWS_STARTER")
+    plan_views_pro: int | None = Field(default=None, alias="PLAN_VIEWS_PRO")
     # The free trial (app.trial): a workspace on the Free plan may upload for this many days after
     # it was made, at most this many PDFs in any 24 hours, each built up to this many pages (the
     # rest shown blurred on the web page and in the PDF), within this many AI credits in all.
@@ -331,6 +336,18 @@ class Settings(BaseSettings):
         text = str(v).strip()
         if isinstance(v, bool) or not (text.isascii() and text.isdigit()) or int(text) <= 0:
             raise ValueError("must be a whole number of rupees above 0, like 1500")
+        return int(text)
+
+    @field_validator("plan_views_free", "plan_views_starter", "plan_views_pro", mode="before")
+    @classmethod
+    def _whole_views(cls, v: object) -> int | None:
+        """Empty = not set. Anything but a whole number above 0 stops the settings from loading, so a
+        typo can't tell every workspace of a plan it is over its limit."""
+        if v is None or (isinstance(v, str) and not v.strip()):
+            return None
+        text = str(v).strip()
+        if isinstance(v, bool) or not (text.isascii() and text.isdigit()) or int(text) <= 0:
+            raise ValueError("must be a whole number of page views above 0, like 50000")
         return int(text)
 
     # Credit packs a workspace admin buys on Usage ("Add more"), as credits:rupees pairs,

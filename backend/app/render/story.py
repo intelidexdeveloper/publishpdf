@@ -11,6 +11,7 @@ import re
 from decimal import Decimal
 
 from app.extraction.pdf import direction_mark, lead_list_mark, lead_mark, list_mark
+from app.render import social
 
 def _fig_of(schema: dict, runs: list[dict]) -> dict | None:
     for r in runs:
@@ -825,7 +826,7 @@ def plain_excerpt(sec: dict, max_chars: int = 155) -> str:
                 text += r["t"]
             text = _WRAP_HYPHEN.sub("-", re.sub(r"\s+", " ", text)).strip(" ,;:")
             if len(text) >= 40 and not any(ch.isdigit() for ch in text):
-                return text if len(text) <= max_chars else text[:max_chars].rsplit(" ", 1)[0] + "…"
+                return social.fit(social.closed(text), max_chars)
     return ""
 
 

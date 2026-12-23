@@ -40,12 +40,14 @@ def list_tenants(ctx: Context = Depends(admin_context)) -> dict:
                                   undefer(Tenant.plan_requested))
                          .outerjoin(members, members.c.tenant_id == Tenant.id)
                          .order_by(Tenant.created_at.desc())).all()
-    from app import ai_usage
+    from app import ai_usage, plans, traffic
     credits = ai_usage.month_credits_by_tenant(ctx)
+    views = traffic.month_views_by_tenant(ctx)
     return {"tenants": [{"id": str(t.id), "slug": t.slug, "name": t.name, "status": t.status,
                          "created_at": t.created_at.isoformat(), "member_count": n,
                          "ai_credits_month": credits.get(str(t.id), 0),
                          "ai_monthly_credit_limit": t.ai_monthly_credit_limit,
+                         "views_month": views.get(str(t.id), 0), "views_limit": traffic.limit_for(plans.effective(t.plan)),
                          "plan": t.plan, "plan_requested": t.plan_requested}
                         for t, n in rows]}
 

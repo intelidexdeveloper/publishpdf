@@ -14,6 +14,8 @@ import { planCopy } from "../pricing";
 
 interface Plan {
   key: string; name: string; price_inr_month: number | null; credits: number | null; blurb: string; features: string[];
+  /** The page views a month it covers (backend/app/traffic.py); null: no limit set. */
+  views_month?: number | null;
   payable: boolean; per_credit_inr: number | null; builds: number | null;
   /** The Free plan while the free trial is on (backend/app/plans.py): its credits are for the trial. */
   trial?: boolean;
@@ -31,6 +33,14 @@ export interface PlanQuote {
 /** What a plan unlocks (backend/app/plans.py FEATURES). */
 export type Feature = "custom_domain" | "data_exports" | "long_ai";
 export interface PlanLimit { key: string; name: string; limit: number; used: number; remaining: number; resets_at: string | null }
+export interface Traffic {
+  limit: number | null; used: number; remaining: number | null;
+  /** none: no limit · fast: on course to go over this month · near: 80% used · over */
+  status: "none" | "ok" | "fast" | "near" | "over";
+  projected: number | null; usual_day: number | null;
+  busiest: { day: string; views: number; spike: boolean } | null;
+  upgrade_to: string | null;
+}
 export interface PlanState {
   plan: string | null; plan_info: Plan | null; requested: string | null; requested_at: string | null;
   paid_through: string | null; cancelled_at: string | null; month_start: string; renews_on: string; credit_usd: number;
@@ -38,6 +48,8 @@ export interface PlanState {
   allowance: { limit: number | null; used: number; remaining: number | null; balance: number; available: number | null };
   /** PDF pages this month (backend/app/page_meter.py): each PDF uses the pages it has. `added`: bought ones left. */
   pages?: { limit: number | null; used: number; remaining: number | null; added: number; available: number | null };
+  /** The published site's page views this month against what the plan covers (backend/app/traffic.py). */
+  traffic?: Traffic;
   limits: PlanLimit[]; plans: Plan[];
   /** The free trial (backend/app/trial.py), or null on a paid plan. */
   trial?: TrialState | null;
@@ -262,7 +274,7 @@ export function ChangePlanCard({ tenantId, data, isAdmin }: { tenantId: string; 
                   {p.price_inr_month && p.credits && !p.trial ? <span className="plan-unit">{inr(p.price_inr_month / pagesFor(p.credits), 2)} per page</span> : null}
                 </div>
               )}
-              <ul className="plan-features">{c.features.map((f) => <li key={f}><IconCheck size={15} />{f}</li>)}</ul>
+              <ul className="plan-features">{[...(p.views_month ? [`${p.views_month.toLocaleString("en-US")} page views ${p.trial ? "in the trial" : "a month"} on your site`] : []), ...c.features].map((f) => <li key={f}><IconCheck size={15} />{f}</li>)}</ul>
               <div className="plan-cta">
                 {isAdmin && q && !isNext && <p className="plan-switch small">{switchLine(q, p, data)}</p>}
                 {isNext ? <button type="button" className="secondary" disabled>Starts {utcDay(data.next!.starts_at)}</button>

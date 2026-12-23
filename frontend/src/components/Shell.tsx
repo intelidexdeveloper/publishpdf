@@ -86,7 +86,7 @@ export default function Shell({ me, children }: { me: Me; children: ReactNode })
         <div className="sidebar-foot">
           <span className="avatar" aria-hidden>{initial}</span>
           <div className="who">
-            <div className="email" title={me.user.email}>{me.user.name || me.user.email}</div>
+            <div className="email" title={me.user.name ? `${me.user.name} (${me.user.email})` : me.user.email}>{me.user.name || me.user.email}</div>
             {tenant && <div className="muted small">{ROLE_LABEL[tenant.role]}</div>}
           </div>
           <ThemeToggle />

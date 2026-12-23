@@ -20,13 +20,13 @@ import json
 import re
 import unicodedata
 
-from app.render import charts_svg
+from app.render import charts_svg, social
 from app.render.site import ORIGIN_PLACEHOLDER
 from app.v2 import docmeta
 
 DIGIT = re.compile(r"\d")
-DESCRIPTION_MAX = 155
-DESCRIPTION_MIN = 50
+DESCRIPTION_MAX = social.DESCRIPTION_MAX
+DESCRIPTION_MIN = social.DESCRIPTION_MIN
 ALT_MAX = 150
 MAX_VARIABLES = 40
 PROSE_ROLES = ("paragraph", "quote", "note", "label")
@@ -118,6 +118,7 @@ def sentences(runs, figures: dict, allowed: set[str], min_words: int = 4) -> lis
 
 
 def _cap(text: str, n: int) -> str:
+    """An alt text of at most `n` characters. (A description never trails off: social.fit.)"""
     if len(text) <= n:
         return text
     cut = text[: n - 2].rsplit(" ", 1)[0].rstrip(" ,;:-–—·")
@@ -129,8 +130,15 @@ def _cap(text: str, n: int) -> str:
 
 
 def _units(s: dict, figures: dict, allowed: set[str]):
-    """(kind, text) in the section's reading order: kind "prose" (sentences), "struct" (titles,
-    labels, row names) or "low" (footnotes, disclaimers, captions)."""
+    """(kind, text) in the section's reading order: kind "prose" (whole sentences), "struct" (titles,
+    labels, row names) or "low" (footnotes, disclaimers, captions). A sentence cut at a number is
+    left out: without the rest it says nothing ("EBITDA rose to")."""
+    for kind, x in _said(s, figures, allowed):
+        if not x.endswith("…"):
+            yield kind, x
+
+
+def _said(s: dict, figures: dict, allowed: set[str]):
     for b in s.get("blocks") or []:
         t = b.get("type")
         if t == "paragraph":
@@ -139,9 +147,9 @@ def _units(s: dict, figures: dict, allowed: set[str]):
             for x in got:
                 yield kind, x
             if not got and kind == "prose":     # labels between figures ("Gross Revenue: … Net Revenue: …")
-                for x in _flat(b.get("runs"), figures, allowed).split(BREAK):
-                    x = tidy(x)
-                    if len(x) >= 3:
+                bits = [x for x in (tidy(x) for x in _flat(b.get("runs"), figures, allowed).split(BREAK)) if len(x) >= 3]
+                if all(social.is_label(x) for x in bits):       # (not a sentence's scraps: "crore in")
+                    for x in bits:
                         yield "struct", x
         elif t == "list":
             for n in _tree(b.get("tree") or []):
@@ -211,10 +219,10 @@ def describe(secs: list[dict], doc: dict, used: set[str] | None = None, *, more:
         bits = [m.get("company"), *docmeta.listing_labels(m)]
         tail = safe(" ".join(str(b) for b in bits if b), allowed)
         text = f"{text} ({tail})" if text and tail else text or tail
-    text = _cap(text, DESCRIPTION_MAX)
+    text = social.fit(text)
     if used is not None:
         if text in used and head and not text.startswith(head):
-            text = _cap(f"{head}: {text}", DESCRIPTION_MAX)
+            text = social.fit(f"{head}: {text}")
         used.add(text)
     return text
 

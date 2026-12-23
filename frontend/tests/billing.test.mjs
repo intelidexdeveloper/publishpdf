@@ -31,10 +31,12 @@ const credits = { balance: 120, pages: 108, payments_ready: true, packs: [{ cred
   auto_reload: { enabled: false, below: null, pack: null, charging: false, note: "Automatic reload starts once recurring payments are switched on for PublishPDF's Razorpay account." } };
 const k = (...parts) => JSON.stringify(parts);
 
+const used = (items, totals = { pages: 0, credits: 0 }, extra = {}) => ({ month: "2026-12", trial: false, months: ["2026-12"], items, totals, ...extra });
+
 function usage(role, extra = {}) {
   return render(`/demo/usage`, {
     [k("me")]: me(role), [k("plan", T)]: plan(), [k("credits", T)]: credits,
-    [k("credit-history", T)]: { total: 0, items: [] }, [k("page-history", T)]: { total: 0, items: [] }, ...extra });
+    [k("credit-history", T)]: { total: 0, items: [] }, [k("page-history", T, "")]: used([]), ...extra });
 }
 function billing(role, extra = {}) {
   const txns = { total: 4, items: [
@@ -58,7 +60,7 @@ test("Usage shows the plan, its limit with reset time and % left, the balance an
     "AI credits this month", "75% left", "1,500 of 2,000 AI credits left", "500 used",
     "Top-ups left", "108", "+ 120 AI credits", "Top up", "Automatic reload", "A 50-page PDF uses 50.",
     "Automatically top up when your added AI credits drop below the minimum you set",
-    "Pages used", "No pages used yet", "No added credits used yet"]) assert.ok(t.includes(s), `missing: ${s}`);
+    "Used by each PDF", "Nothing used yet", "No added credits used yet"]) assert.ok(t.includes(s), `missing: ${s}`);
   assert.match(t, /\(in 20d 23h\)|\(in 21d 0h\)/);
   assert.ok(!t.includes("No plan yet"));
 });
@@ -69,12 +71,17 @@ test("a reviewer sees Usage but can't top up or switch reload", () => {
   assert.match(html, /role="switch"[^>]*disabled=""/);
 });
 
-test("pages used lists each PDF with the pages it has", () => {
-  const t = text(usage("client_admin", { [k("page-history", T)]: { total: 2, items: [
-    { at: day(0), pages: 50, from_added: 7, version_no: 1, report: "Demo Co · Q2 FY2027", report_id: "r1" },
-    { at: day(-1), pages: 1, from_added: 0, version_no: 1, report: "Old Co · Q1 FY2027", report_id: null }] } }));
-  for (const s of ["Demo Co · Q2 FY2027", "50 pages", "7 from top-ups", "Old Co · Q1 FY2027", "1 page", "deleted"]) assert.ok(t.includes(s), `missing: ${s}`);
-  assert.ok(!t.includes("No pages used yet"));
+test("each PDF shows its page count, the pages and the AI credits it used, and what the credits were for", () => {
+  const pdf = (extra) => ({ at: day(0), from_added: 0, uploads: 1, deleted: false, report_id: null, pdf_pages: null, features: [], ...extra });
+  const t = text(usage("client_admin", { [k("page-history", T, "")]: used([
+    pdf({ report: "Demo Co · FY2026", report_id: "r1", pdf_pages: 50, pages: 50, from_added: 7, credits: 150.4,
+      features: [{ label: "AI reading of the PDF's pages", credits: 120.4 }, { label: "AI layout of design pages", credits: 30 }] }),
+    pdf({ report: "Old Co · Q1 FY2027", deleted: true, pdf_pages: 1, pages: 2, uploads: 2, credits: 0 }),
+    pdf({ report: null, pages: 0, credits: 1.2, features: [{ label: "AI section labelling", credits: 1.2 }] })],
+    { pages: 52, credits: 152 }) }));
+  for (const s of ["Demo Co · FY2026", "50-page PDF", "50 pages", "7 from top-ups", "150.4 AI credits", "AI reading of the PDF's pages 120.4", "AI layout of design pages 30",
+    "Old Co · Q1 FY2027", "1-page PDF", "2 uploads", "deleted", "0 AI credits", "AI work not tied to one PDF", "Total 52 pages 152 AI credits"]) assert.ok(t.includes(s), `missing: ${s}`);
+  assert.ok(!t.includes("Nothing used yet"));
 });
 
 test("added credits used lists each request that used them", () => {
@@ -193,4 +200,22 @@ test("a card Razorpay refuses for its currency gets a plain reason, other failur
     "Your payment was declined by the bank");
   assert.equal(failureReason(undefined), "");
   assert.ok(CURRENCY_REFUSED.includes("rupees") && CURRENCY_REFUSED.includes("support@intelidex.ai"));
+});
+
+const traffic = (extra) => ({ limit: 50000, used: 12400, remaining: 37600, status: "ok", projected: 30000, usual_day: 400, busiest: { day: "2026-12-12", views: 5200, spike: true }, upgrade_to: null, ...extra });
+const tiers = [{ key: "pro", name: "Pro", views_month: 250000, features: [], quote: null }];
+
+test("site traffic shows against the plan, with its spike", () => {
+  const t = text(usage("client_admin", { [k("plan", T)]: plan({ traffic: traffic() }) }));
+  for (const s of ["Site traffic this month", "12,400", "of 50,000 page views", "75% left", "Busiest day: 12 Dec, 5,200 page views", "Traffic spike", "a usual day has 400"]) assert.ok(t.includes(s), `missing: ${s}`);
+});
+
+test("a site over its plan's traffic is told, offered the plan that covers it, and stays online", () => {
+  const t = text(usage("client_admin", { [k("plan", T)]: plan({ plan: "starter", plans: tiers, traffic: traffic({ used: 61000, remaining: 0, status: "over", upgrade_to: "pro" }) }) }));
+  for (const s of ["Over your plan", "Your pages stay online.", "Pro covers 250,000 a month.", "See plans"]) assert.ok(t.includes(s), `missing: ${s}`);
+});
+
+test("with no traffic limit set, the views are shown and nothing else", () => {
+  const t = text(usage("client_admin", { [k("plan", T)]: plan({ traffic: traffic({ limit: null, remaining: null, status: "none" }) }) }));
+  assert.ok(t.includes("12,400") && !t.includes("Over your plan") && !t.includes("left of"));
 });

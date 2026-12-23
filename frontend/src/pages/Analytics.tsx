@@ -1,10 +1,14 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { api, useTenantRole } from "../api";
 import { useMe } from "../App";
 import GoogleAnalyticsCard from "../components/GoogleAnalyticsCard";
 import { SkeletonRows, Spinner } from "../components/Spinner";
-import { ReportLink, useTenantId } from "../workspace";
+import TrafficSection from "../components/TrafficSection";
+import { workspacePath } from "../paths";
+import { ReportLink, useTenantId, useWorkspaceSlug } from "../workspace";
+import type { PlanState } from "./Credits";
 
 interface Stats {
   days: number;
@@ -73,6 +77,9 @@ export default function Analytics() {
     queryKey: ["domain", tenantId],
     queryFn: () => api<{ domain: { hostname: string; status: string } | null; site_origin: string; custom_domain_live: boolean }>(`/api/tenants/${tenantId}/domain`),
   });
+  const plan = useQuery({ queryKey: ["plan", tenantId], queryFn: () => api<PlanState>(`/api/tenants/${tenantId}/plan`) });
+  const navigate = useNavigate();
+  const ws = useWorkspaceSlug();
   const siteHost = (() => { try { return domain.data ? new URL(domain.data.site_origin).host : null; } catch { return null; } })();
 
   return (
@@ -99,6 +106,8 @@ export default function Analytics() {
         {stats.isError && <p className="error">{stats.error.message}</p>}
         {stats.data && <Visits s={stats.data} days={stats.data.days} stale={stats.isPlaceholderData} tenantId={tenantId ?? ""} />}
       </section>
+
+      {plan.data?.traffic && <TrafficSection plan={plan.data} onPlans={() => navigate(workspacePath(ws, "plans"))} />}
 
       <GoogleAnalyticsCard tenantId={tenantId ?? ""} isAdmin={isAdmin} siteHost={siteHost} siteUrl={domain.data?.site_origin ?? null} />
     </>

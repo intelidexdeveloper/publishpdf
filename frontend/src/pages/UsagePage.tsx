@@ -9,6 +9,8 @@ import {
 import { IconCard, IconChart, IconDocument, IconGauge, IconLayers, IconShield, IconSparkle } from "../components/Icons";
 import { Button, SkeletonRows } from "../components/Spinner";
 import Usage from "../components/Usage";
+import TrafficSection from "../components/TrafficSection";
+import UsedByPdf from "../components/UsedByPdf";
 import { creditsN, pagesFor, pagesN } from "../allowance";
 import { inr, type PlanState, utcDay } from "./Credits";
 import { ReportLink, useTenantId } from "../workspace";
@@ -18,12 +20,8 @@ interface CreditUse {
   report: string | null; report_id: string | null;
 }
 
-interface PageUse {
-  at: string; pages: number; from_added: number; version_no: number | null; report: string | null; report_id: string | null;
-}
-
 /** Usage: the plan and its two allowances, PDF pages and AI credits; top-ups (with automatic
- * reload); the PDFs that used the pages and the AI work that used added credits. The Analytics tab
+ * reload); the pages and AI credits each PDF used, and the AI work that used added credits. The Analytics tab
  * is AI use over time by feature, PDF or model. */
 export default function UsagePage() {
   const tenantId = useTenantId();
@@ -71,8 +69,6 @@ function Overview({ tenantId, plan, planError }: { tenantId: string; plan: PlanS
   const credits = useQuery({ queryKey: ["credits", tenantId], queryFn: () => api<CreditsState>(`${base}/credits`) });
   const history = useQuery({ queryKey: ["credit-history", tenantId],
     queryFn: () => api<{ total: number; items: CreditUse[] }>(`${base}/credits/history?limit=20`) });
-  const pages = useQuery({ queryKey: ["page-history", tenantId],
-    queryFn: () => api<{ total: number; items: PageUse[] }>(`${base}/pages/history?limit=20`) });
   const [dialog, setDialog] = useState<"plans" | "buy" | null>(null);
   return (
     <>
@@ -92,33 +88,9 @@ function Overview({ tenantId, plan, planError }: { tenantId: string; plan: PlanS
         )}
       </div>
 
-      <Section title="Pages used" icon={<IconDocument size={17} />} sub="Each PDF you uploaded and the pages it used, newest first"
-        action={(pages.data?.total ?? 0) > 0 && <span className="bp-count">{pages.data!.total.toLocaleString()}</span>}>
-        {pages.isError ? <p className="error small">{pages.error.message}</p> : !pages.data ? <SkeletonRows rows={3} label="Loading pages used" />
-          : pages.data.items.length === 0 ? (
-            <div className="bp-empty">
-              <span className="bp-empty-icon" aria-hidden><IconDocument size={22} /></span>
-              <strong>No pages used yet</strong>
-              <span className="muted small">When you upload a PDF, it shows up here with the number of pages it used.</span>
-            </div>
-          ) : (
-            <ul className="bp-list bp-uses">
-              {pages.data.items.map((h, i) => (
-                <li key={i} className="bp-row">
-                  <span className="bp-row-icon" aria-hidden><IconDocument size={16} /></span>
-                  <div className="bp-row-main">
-                    <div className="bp-row-label">{h.report && h.report_id ? <ReportLink tenantId={tenantId} reportId={h.report_id}>{h.report}</ReportLink> : h.report ?? "A deleted PDF"}</div>
-                    <div className="bp-row-detail muted">{shortDate(h.at)}{(h.version_no ?? 1) > 1 && ` · version ${h.version_no}`}{h.report && !h.report_id && " · deleted"}</div>
-                  </div>
-                  <div className="bp-row-action bp-use-n">
-                    <span className="bp-num">{pagesN(h.pages)}</span>
-                    {h.from_added > 0 && <span className="muted small">{h.from_added.toLocaleString()} from top-ups</span>}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-      </Section>
+      {plan?.traffic && <TrafficSection plan={plan} onPlans={() => setDialog("plans")} analytics />}
+
+      <UsedByPdf tenantId={tenantId} />
 
       <Section title="Added AI credits used" icon={<IconGauge size={17} />} sub="AI work paid for with credits you added, newest first"
         action={(history.data?.total ?? 0) > 0 && <span className="bp-count">{history.data!.total.toLocaleString()}</span>}>
@@ -159,6 +131,7 @@ function Overview({ tenantId, plan, planError }: { tenantId: string; plan: PlanS
             <li><strong>Pages are your PDF's pages.</strong> <span className="muted">A 50-page PDF uses 50. Changing its design, building it again or a build that fails uses none.</span></li>
             <li><strong>AI credits are for the AI's work.</strong> <span className="muted">Dense tables need more than light pages. Every upload shows an estimate before it runs.</span></li>
             <li><strong>Your plan's first, then top-ups.</strong> <span className="muted">{plan?.trial ? "The trial's last for the whole trial." : "Your plan's start again each month."} A new PDF needs both pages and credits.</span></li>
+            <li><strong>Site traffic is page views by people.</strong> <span className="muted">Every page of your published site someone opens, as Analytics counts them. Crawlers don't count.</span></li>
           </ol>
         </Section>
       </div>

@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState, type FormEvent } from "react";
-import { api, formatDateTime, post, toDecide, useTenantRole, type Report, type VersionDetail } from "../../api";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { api, formatDateTime, post, toDecide, useTenantRole, type Report, type SchemaDoc, type VersionDetail } from "../../api";
 import { useMe } from "../../App";
 import RebuildCard from "../../components/RebuildCard";
 import { Button } from "../../components/Spinner";
 import ApprovalSummary from "./ApprovalSummary";
+import FigureEditor from "./FigureEditor";
 import { stepLabel } from "../../steps";
 
 const DESKTOP_W = 1280;   // width the desktop preview is laid out at
@@ -33,6 +34,36 @@ export default function PreviewTab({ tenantId, report, version, hidePublish = fa
     return () => ro.disconnect();
   }, [version.bundle_sha256, width]);
   const followPdf = useRef(true);
+  // A figure clicked on the page opens here to be corrected.
+  const editable = isAdmin && version.published_at === null;
+  const [figId, setFigId] = useState<string | null>(null);
+  useEffect(() => { setFigId(null); }, [version.id]);
+  const schema = useQuery({
+    queryKey: ["schema", version.id, version.schema_sha256], queryFn: () => api<SchemaDoc>(`${base}/schema`),
+    enabled: editable && !!figId && !!version.schema_sha256,
+    placeholderData: (prev, q) => (q?.queryKey[1] === version.id ? prev : undefined),
+  });
+  const figure = figId ? schema.data?.figures[figId] : undefined;
+  // Where the reader was on the page (which of its pages, how far down), so the page updated with
+  // a correction opens at the same spot instead of back at the top.
+  const spot = useRef<{ path: string; y: number } | null>(null);
+  const loaded = useRef<string | null>(null);
+  const frameAt = () => {
+    try {
+      const w = iframe.current?.contentWindow;
+      return w && w.location.pathname.startsWith(`${base}/preview`) ? { path: w.location.pathname, y: w.scrollY } : null;
+    } catch { return null; }                 // (a page of another site: nothing to come back to)
+  };
+  // Worked out once per built page: a new address on the same frame would load it again. (A page
+  // rebuilt after a correction opens on the page the figure was clicked on.)
+  const frameSrc = useMemo(() => (spot.current?.path.startsWith(`${base}/preview`) ? spot.current.path : `${base}/preview`),
+    [base, version.bundle_sha256, width]); // eslint-disable-line react-hooks/exhaustive-deps
+  const onFrameLoad = () => {
+    const was = spot.current;
+    if (loaded.current && loaded.current !== version.bundle_sha256 && was && frameAt()?.path === was.path)
+      iframe.current?.contentWindow?.scrollTo({ top: was.y, behavior: "instant" });
+    loaded.current = version.bundle_sha256;
+  };
   // Scroll only the PDF pane (scrollIntoView would also scroll the whole window).
   const showPdfPage = (page: number | null | undefined) => {
     const pane = pdfPane.current;
@@ -43,6 +74,11 @@ export default function PreviewTab({ tenantId, report, version, hidePublish = fa
   useEffect(() => {
     function onMsg(ev: MessageEvent) {
       if (ev.source !== iframe.current?.contentWindow || !ev.data?.ppdf) return;
+      if (ev.data.ppdf === "figure") {
+        spot.current = frameAt();
+        if (editable) setFigId(String(ev.data.id));
+        return;
+      }
       if (ev.data.ppdf === "section") {
         setSection(ev.data.id);
         const sec = version.sections.find((s) => s.id === ev.data.id);
@@ -54,7 +90,7 @@ export default function PreviewTab({ tenantId, report, version, hidePublish = fa
     }
     addEventListener("message", onMsg);
     return () => removeEventListener("message", onMsg);
-  }, [version.sections]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [version.sections, editable]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Comments stay keyed by section: a page's comments go to the last section starting on or before it.
   const onPage = (n: number) => {
@@ -78,8 +114,21 @@ export default function PreviewTab({ tenantId, report, version, hidePublish = fa
         <label className="check"><input type="checkbox" checked={sideBySide} onChange={(e) => setSideBySide(e.target.checked)} /> Side by side with the PDF</label>
         {sideBySide && <label className="check"><input type="checkbox" defaultChecked onChange={(e) => (followPdf.current = e.target.checked)} /> Sync scrolling</label>}
         <a href={previewUrl} target="_blank" rel="noreferrer">Open preview in a new tab</a>
-        <span className="muted small">This is exactly the page that will publish (the preview adds only scroll syncing).</span>
+        <span className="muted small">This is exactly the page that will publish (the preview adds only scroll syncing and clickable figures).</span>
       </div>
+      {editable && !figId && <p className="muted small" style={{ margin: 0 }}><strong>To correct a number, click it on the web page.</strong></p>}
+      {editable && figId && (
+        <section className="card figure-panel" aria-label="Correct this figure">
+          <div className="toolbar" style={{ justifyContent: "space-between" }}>
+            <h2 style={{ margin: 0 }}>Correct this figure{figure ? <span className="muted small"> · page {figure.source.page}{figure.row_label ? ` · ${figure.row_label}` : ""}{figure.col_label ? ` · ${figure.col_label}` : ""}</span> : null}</h2>
+            <button type="button" className="link" onClick={() => setFigId(null)}>Close</button>
+          </div>
+          {figure ? <FigureEditor key={figure.id} tenantId={tenantId} report={report} version={version} figure={figure} />
+            : schema.isError ? <p className="error small" role="alert">{schema.error.message}</p>
+            : schema.isPending ? <p className="muted small">Loading this figure…</p>
+            : <p className="muted small">This figure can't be edited here. Find it in Extracted data.</p>}
+        </section>
+      )}
 
       <div className="preview-layout">
         <div className={`preview-panes ${sideBySide ? "two" : ""}`}>
@@ -93,13 +142,13 @@ export default function PreviewTab({ tenantId, report, version, hidePublish = fa
           )}
           <div className="frame-wrap">
             {width === "mobile" ? (
-              <iframe key={version.bundle_sha256} ref={iframe} title="Page preview" src={previewUrl} style={{ width: 390 }} />
+              <iframe key={version.bundle_sha256} ref={iframe} title="Page preview" src={frameSrc} onLoad={onFrameLoad} style={{ width: 390 }} />
             ) : (
               <div className="frame-stage" ref={stage}>
                 {(() => {
                   const scale = stageW && stageW < DESKTOP_W ? stageW / DESKTOP_W : 1;
                   // (keyed by the built page: a page rebuilt in place, e.g. in a new design, loads again)
-                  return <iframe key={version.bundle_sha256} ref={iframe} title="Page preview" src={previewUrl}
+                  return <iframe key={version.bundle_sha256} ref={iframe} title="Page preview" src={frameSrc} onLoad={onFrameLoad}
                                  style={scale < 1 ? { width: DESKTOP_W, height: `calc(76vh / ${scale})`, transform: `scale(${scale})` } : { width: "100%" }} />;
                 })()}
               </div>
@@ -180,10 +229,12 @@ export function PublishPanel({ tenantId, report, version, isAdmin, siteOrigin, o
   if (!version.validated_current && version.status !== "processing") reasons.push("The latest changes haven't been checked yet.");
   if (version.disclaimer_problem) reasons.push(version.disclaimer_problem);
   const ready = reasons.length === 0;
+  // a new design of the live page: its figures were approved when that was published
+  const same = !!version.same_figures_as_live;
   // Why the button can't be used yet, said next to it.
   const summary = <ApprovalSummary tenantId={tenantId} report={report} version={version} onGo={onGo}
     previewUrl={`/api/tenants/${tenantId}/reports/${report.id}/versions/${version.id}/preview`} />;
-  const why = !ready ? (reasons.length === 1 ? reasons[0] : "Sort the items listed above first.") : !confirmed ? "Tick the box above first." : null;
+  const why = !ready ? (reasons.length === 1 ? reasons[0] : "Sort the items listed above first.") : !confirmed && !same ? "Tick the box above first." : null;
   return (
     <div className="card publish" id="publish-panel" style={{ scrollMarginTop: 16 }}>
       <h2>Approve and publish</h2>
@@ -193,13 +244,13 @@ export function PublishPanel({ tenantId, report, version, isAdmin, siteOrigin, o
         <>
           {!ready && <ul className="reasons">{reasons.map((r) => <li key={r}>{r}</li>)}</ul>}
           {summary}
-          <label className="check">
+          {same ? <p className="callout ok small">Only the design changed. The figures, text and tables are the same as on your live page, which were approved when it was published.</p> : <label className="check">
             <input type="checkbox" checked={confirmed} disabled={!ready} onChange={(e) => setConfirmed(e.target.checked)} />
             I have reviewed the figures on this page against the PDF.
-          </label>
+          </label>}
           {err && <p className="error" role="alert">{err}</p>}
           <div className="btn-row">
-            <Button className="primary" disabled={!ready || !confirmed} busy={publish.isPending} busyLabel="Publishing" aria-describedby={why ? "publish-why" : undefined} onClick={() => publish.mutate()}>
+            <Button className="primary" disabled={!ready || (!confirmed && !same)} busy={publish.isPending} busyLabel="Publishing" aria-describedby={why ? "publish-why" : undefined} onClick={() => publish.mutate()}>
               Approve and publish
             </Button>
             {why && <span id="publish-why" className={`small ${ready ? "muted" : "error"}`}>{why}</span>}

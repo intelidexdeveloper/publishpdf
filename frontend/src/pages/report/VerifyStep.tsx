@@ -122,7 +122,10 @@ export default function VerifyStep({ tenantId, report, version, onContinue }: { 
   // the whole run's estimated length: the server's (every viewer), else what the upload pop-ups showed
   const plan = readBuild(version.id);
   const estimate = version.estimate_seconds ?? plan?.seconds ?? null;
-  const staged = queue?.waiting ? { frac: 0.03, label: "Waiting to start", exact: false } : stageProgress(version.stage, version.status);
+  // Between two steps of a run that has begun, the next one is queued for a moment: that isn't
+  // "Waiting to start" (it read as if nothing had happened yet).
+  const notStarted = !!queue?.waiting && version.elapsed_seconds == null;
+  const staged = notStarted ? { frac: 0.03, label: "Waiting to start", exact: false } : stageProgress(version.stage, version.status);
   // A stage that reports no X-of-Y count moves the bar by time against the estimate, never
   // jumping to a fixed point (which made it say "a minute left" with minutes still to go).
   const p = !staged.exact && !queue?.waiting && estimate && version.elapsed_seconds != null && version.status === "processing"

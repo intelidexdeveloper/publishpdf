@@ -7,7 +7,9 @@ publish or a settings save, and must stay quick. A report with no stored image s
 
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import logging
 
 from app import storage
@@ -18,7 +20,9 @@ log = logging.getLogger(__name__)
 
 COVER_WIDTH = 720                    # sharp at the 360 px the home page shows it at
 SHARE_SIZE = (1200, 630)             # the size link previews are drawn at
+NEW_CARDS = 12                       # report cards drawn in one rebuild at most (the next one draws more)
 
+_CARDS: set[tuple[str, str]] = set()                    # report cards known to be stored
 _SIZES: dict[tuple[str, str], tuple[int, int]] = {}     # a stored cover never changes: read once per process
 
 
@@ -92,3 +96,28 @@ def share_card(ctx: Context, theme: dict, key: str) -> bytes | None:
     except Exception:  # noqa: BLE001
         log.exception("couldn't make the share picture")
         return None
+
+
+def report_card(ctx: Context, theme: dict, sha: str, cover: dict, *, make: bool) -> dict | None:
+    """{key, name} of the card shown when one report's address is shared: its cover on the workspace's
+    colours. Drawn once per PDF and colours; `make`: False only finds one already drawn."""
+    colors = theming.page_colors(theme)
+    mark = hashlib.sha256(json.dumps([sha, cover["key"], str(colors["hero-a"][0]), str(colors["hero-b"][0])]).encode()).hexdigest()[:12]
+    name = f"share-{mark}.jpg"
+    key = f"sources/{sha}/{name}"
+    memo = (str(ctx.tenant_id), key)
+    try:
+        if memo not in _CARDS and not storage.exists(ctx, key):
+            card = share_card(ctx, theme, cover["key"]) if make else None
+            if card is None:
+                return None
+            storage.put(ctx, key, card, "image/jpeg")
+            if len(_CARDS) > 5000:
+                _CARDS.clear()
+            _CARDS.add(memo)
+            return {"key": key, "name": name, "new": True}
+        _CARDS.add(memo)
+    except Exception:  # noqa: BLE001 - a picture must never stop a publish
+        log.exception("couldn't make the share picture for %s", sha[:12])
+        return None
+    return {"key": key, "name": name}

@@ -37,7 +37,9 @@ def test_flush_waits_for_the_emails_still_being_sent(monkeypatch):
 def test_a_worker_slot_sends_the_ready_email_before_it_ends(monkeypatch):
     sent = _real_email(monkeypatch)
 
-    def one_report_job(worker_id):
+    def one_report_job(worker_id, *, only=None):
+        if only is not None:                       # (the report has no step after its checks)
+            return False
         jobs._LAST_KIND[0] = "pipeline.validate"
         emailer.send_soon("a@example.com", "Acme: your web page is ready", "body")
         return True

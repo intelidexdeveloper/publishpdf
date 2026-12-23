@@ -106,6 +106,7 @@ drops all payments. Never downgrade below 0013 once real payments exist.
 | `RAZORPAY_API_URL` | `https://api.razorpay.com/v1` | never set in production |
 | `RAZORPAY_RECONCILE_AFTER_MINUTES` | `15` | |
 | `PLAN_PRICE_INR_STARTER`, `PLAN_PRICE_INR_PRO` | none | that plan shows no price and can't be paid for; anything but a whole number of rupees stops the settings loading (migrate and the API refuse to start) |
+| `PLAN_VIEWS_FREE`, `PLAN_VIEWS_STARTER`, `PLAN_VIEWS_PRO` (**new**) | none | that plan has no traffic limit (its page views are only shown); anything but a whole number above 0 stops the settings loading |
 | `CREDIT_PACKS` | `""` | no packs on sale; a malformed value stops the settings loading |
 | `INDEXNOW` (**new**) | on with `APP_ENV=production`, off elsewhere | after each publish, search engines that use IndexNow (Bing, Yandex, Seznam, Naver and others) are sent the pages of an indexable site that are new, changed or gone. `false` turns it off. Only real https addresses are ever sent |
 | `INDEXNOW_ENDPOINT` (**new**) | `https://api.indexnow.org/indexnow` | never set in production (tests point it at a stand-in) |

@@ -28,11 +28,13 @@ MIN_SAMPLES = 3
 STAGES = {"read": ("extract", "render", "validate"), "rebuild": ("render", "validate")}
 
 
-def _per_page_history(s, kind: str, start: float = 0.0) -> float | None:
+def _per_page_history(s, kind: str, start: float = 0.0, *, first: bool = False) -> float | None:
     """The median seconds per page of this workspace's recent finished jobs of one kind, after
     taking off the stage's fixed start-up (`start`, which `estimate` adds back once): without
-    that, a short PDF's start-up counted as page time and every estimate after it ran long."""
-    from sqlalchemy import select
+    that, a short PDF's start-up counted as page time and every estimate after it ran long.
+    `first`: only checks that read every figure off its page (a check after a correction reuses
+    those readings and takes seconds, so a new PDF's estimate can't go by it)."""
+    from sqlalchemy import func, select
     from app.models import Job, ReportVersion, SourceFile
     since = datetime.now(timezone.utc) - timedelta(days=HISTORY_DAYS)
     try:
@@ -43,7 +45,9 @@ def _per_page_history(s, kind: str, start: float = 0.0) -> float | None:
                              .join(ReportVersion, ReportVersion.id == Job.version_id)
                              .join(SourceFile, SourceFile.id == ReportVersion.source_file_id)
                              .where(Job.kind == f"pipeline.{kind}", Job.status == "succeeded",
-                                    Job.started_at.is_not(None), Job.finished_at.is_not(None), Job.created_at >= since)
+                                    Job.started_at.is_not(None), Job.finished_at.is_not(None), Job.created_at >= since,
+                                    *([func.coalesce(Job.result["ocr_reused"].astext, "0") == "0",
+                                       Job.result["checks"].astext.is_(None)] if first else []))
                              .order_by(Job.created_at.desc()).limit(40)).all()
     except Exception:  # noqa: BLE001 - no history to go by: the defaults
         return None
@@ -66,7 +70,7 @@ def estimate(s, page_count: int, *, edition: str = "web", what: str = "read") ->
     for stage in STAGES[what]:
         key = "render_exact" if stage == "render" and edition == "exact" else stage
         start, per_page = DEFAULTS[key]
-        seen = _per_page_history(s, stage, start) if s is not None else None
+        seen = _per_page_history(s, stage, start, first=what == "read" and stage == "validate") if s is not None else None
         total += start + (seen if seen is not None else per_page) * max(1, page_count)
     seconds = int(round(total))
     return {"seconds": seconds, "minutes": max(1, round(seconds / 60)), "label": label(seconds)}

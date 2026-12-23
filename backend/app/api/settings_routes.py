@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import threading
+import uuid
 from collections import OrderedDict
 from datetime import date, datetime, timedelta, timezone
 
@@ -23,9 +24,9 @@ from app.models import Domain, EdgeHit, Report, ReportVersion, Tenant
 from app.render import analyze, site
 from app.render import theme as theming
 from app.reports import (
+    apply_workspace_design,
     effective_disclaimer,
     effective_theme,
-    new_draft_from,
     preview_archive,
     public_origin,
     rebuild_drafts_for_disclaimer,
@@ -645,7 +646,8 @@ def _draw_theme_preview(body: dict, ctx: Context):
                   'href="#" aria-disabled="true" data-preview-inert="1" title="Links are off in the design preview"', html)
     html = html.replace(site.ORIGIN_PLACEHOLDER, "")
     html = html.replace("</head>", "<base href=\"about:srcdoc\"><style>a[data-preview-inert]{cursor:default}</style></head>", 1)
-    return HTMLResponse(html, headers={"X-Frame-Options": "SAMEORIGIN", "X-Robots-Tag": "noindex"})
+    return HTMLResponse(html, headers={"X-Frame-Options": "SAMEORIGIN", "X-Robots-Tag": "noindex",
+                                       "X-Preview-Edition": edition or "web"})
 
 
 def _sample_schema(company: str) -> dict:
@@ -677,17 +679,32 @@ def _sample_schema(company: str) -> dict:
                  "source": {"page": 1, "bbox": [0, 0, 1, 1]}}]}]}
 
 
+class ApplyToLiveIn(BaseModel):
+    # The published reports to put the design on (the dashboard sends a long list in parts, so no
+    # request runs long); left out: every published report.
+    report_ids: list[uuid.UUID] | None = Field(default=None, max_length=50)
+
+
 @router.post("/theme/apply-to-live")
-def apply_theme_to_live(ctx: Context = Depends(require("theme.manage"))) -> dict:
-    """Published versions are immutable, so a new theme reaches live reports as new
-    drafts (same figures, new styling) that go through validation and approval."""
-    created = []
+def apply_theme_to_live(body: ApplyToLiveIn | None = None, ctx: Context = Depends(require("theme.manage"))) -> dict:
+    """Put the saved Brand & design on published reports. A published version never changes, so
+    each report gets a draft in the design (same figures, new styling) to review and publish.
+    `drafts`: the reports and their drafts; `unchanged`: those whose live page is in it already."""
+    drafts, unchanged = [], []
     with db.session(ctx) as s:
-        for r in s.scalars(select(Report).where(Report.live_version_id.is_not(None))).all():
-            v = s.get(ReportVersion, r.live_version_id)
-            if v is not None:
-                created.append(str(new_draft_from(s, ctx, v).id))
-    return {"drafts_created": created}
+        q = select(Report.id).where(Report.live_version_id.is_not(None), Report.deleted_at.is_(None))
+        if body is not None and body.report_ids is not None:
+            q = q.where(Report.id.in_(body.report_ids))
+        ids = list(s.scalars(q.order_by(Report.created_at.desc())))
+    for rid in ids:              # one short transaction each: a long list never holds the others up
+        with db.session(ctx) as s:
+            report = s.get(Report, rid)
+            done = apply_workspace_design(s, ctx, report) if report is not None else None
+        if done:
+            drafts.append(done)
+        else:
+            unchanged.append(str(rid))
+    return {"drafts_created": [d["version_id"] for d in drafts], "drafts": drafts, "unchanged": unchanged}
 
 
 # ------------------------------------------------------------------ analytics

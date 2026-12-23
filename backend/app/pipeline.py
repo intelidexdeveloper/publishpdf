@@ -698,7 +698,7 @@ def _review_only_change(s, ctx: Context, v: ReportVersion, bsha: str) -> bool:
                "consensus": prev.get("consensus"), "unconfirmed_fids": prev.get("unconfirmed_fids"),
                "checked_content_sha": prev["checked_content_sha"], "bundle_sha": bsha,
                "checks_code": prev.get("checks_code"),
-               **{k: prev[k] for k in ("web_page", "second_read") if k in prev}}
+               **{k: prev[k] for k in ("web_page", "second_read", "same_figures_as") if k in prev}}
     v.validation_summary = summary
     v.validated_schema_sha256, v.validated_bundle_sha256 = v.schema_sha256, bsha
     v.status = "validation_issues" if summary["blocking"] else "needs_review"
@@ -723,6 +723,29 @@ def stored_page_map(ctx: Context, bundle_key: str | None) -> list[dict] | None:
         return None
 
 
+def _ocr_reads_key(sha: str) -> str:
+    return f"sources/{sha}/ocr-reads.json"
+
+
+def _kept_ocr_reads(ctx: Context, sha: str) -> dict[str, list[str]]:
+    """The OCR readings earlier checks of this PDF took ({validation.read_key: readings}), by this
+    same build of the app. Reading every figure off its page again is nearly all of a check, and
+    after one corrected value every other figure's readings are the same."""
+    try:
+        kept = json.loads(storage.get(ctx, _ocr_reads_key(sha)))
+        return dict(kept["reads"]) if kept.get("code") == code_version() else {}
+    except Exception:  # noqa: BLE001 - nothing kept (a first check), or not readable: read them now
+        return {}
+
+
+def _keep_ocr_reads(ctx: Context, sha: str, reads: dict[str, list[str]]) -> None:
+    try:
+        storage.put(ctx, _ocr_reads_key(sha), json.dumps({"code": code_version(), "reads": reads}).encode(),
+                    "application/json")
+    except Exception:  # noqa: BLE001 - without them the next check only reads the figures again
+        log.exception("OCR readings not kept for %s", sha[:12])
+
+
 @handler("pipeline.validate")
 def stage_validate(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
     with db.session(ctx) as s:
@@ -732,6 +755,7 @@ def stage_validate(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
         vid, schema, sha, bundle_key, bsha, sch_sha = v.id, v.schema_json, v.source_sha256, v.bundle_key, v.bundle_sha256, v.schema_sha256
         ext_key = v.extraction_key
         kept = _kept_findings(s, v) if payload.get("design_only") else None
+        same_as = _same_figures_as(s, v)
         from app.editions import edition_of
         edition = edition_of(s, v.id)
     _set_stage(ctx, vid, "validate")
@@ -743,12 +767,23 @@ def stage_validate(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
     page_map = stored_page_map(ctx, bundle_key)
     from app.v2 import build as v2build
     layout_notes: list = []
-    if v2build.is_v2(schema):
+    reads = {} if kept and not v2build.is_v2(schema) else _kept_ocr_reads(ctx, sha)
+    reused = len(reads)
+    if v2build.is_v2(schema) and kept:
+        # only the design changed: the new web page is checked, the figures' checks stand
+        found, prior = kept
+        issues, summary = v2build.page_checks_v2(
+            schema, pdf, artifact, files, edition=edition, kept=found, prior=prior,
+            progress=lambda name, n: _set_stage(ctx, vid, f"validate: {name} ({n} of {len(validation.PAGE_CHECKS)})"))
+        validation.apply_reviews(issues, schema)
+        ai_check.apply_confirmations([i for i in issues if "AI reading" not in i.message], schema)
+    elif v2build.is_v2(schema):
         # v2: today's checks on the document's text-layer figures, the web page check on every figure
         # it shows, and the v2 checks' findings as review items (every check runs: they are quick)
         try:
             issues, summary = v2build.validate_v2(
                 schema, pdf, artifact, files, threshold=get_settings().ocr_confidence_threshold, edition=edition,
+                known_reads=reads,
                 progress=lambda name, n: _set_stage(ctx, vid, f"validate: {name} ({n} of {len(validation.AGENTS) - 1})"))
         except Exception as e:  # noqa: BLE001 - said plainly, not retried: the same data fails the same way
             log.exception("v2 checks failed for version %s", vid)
@@ -757,7 +792,6 @@ def stage_validate(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
         layout_notes = summary.pop("layout_notes", [])
         validation.apply_reviews(issues, schema)
         ai_check.apply_confirmations(issues, schema)
-        kept = None
     elif kept:
         found, prior = kept
         issues, summary = validation.run_page_checks(
@@ -775,13 +809,17 @@ def stage_validate(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
         issues, summary = validation.run_all(
             schema, pdf, artifact, files, threshold=get_settings().ocr_confidence_threshold,
             progress=lambda name, n: _set_stage(ctx, vid, f"validate: {name} ({n} of {len(validation.AGENTS) - 1})"),
-            page_map=page_map)
+            page_map=page_map, known_reads=reads)
         validation.apply_reviews(issues, schema)
         ai_check.apply_confirmations(issues, schema)
+    if len(reads) > reused:
+        _keep_ocr_reads(ctx, sha, reads)
     summary = {**validation.summarize(schema, issues),
                "agents": validation.with_open_counts(summary["agents"], validation.figure_states_of(schema, issues)["by_check"]),
                "consensus": summary["consensus"], "unconfirmed_fids": summary["unconfirmed_fids"],
-               "checked_content_sha": validation.checked_content_sha(schema), "bundle_sha": bsha, "checks_code": code_version(),
+               "checked_content_sha": validation.checked_content_sha(schema), "bundle_sha": bsha,
+               "checks_code": kept[1].get("checks_code") if kept else code_version(),
+               **({"same_figures_as": str(same_as)} if same_as else {}),
                **{k: summary[k] for k in ("web_page", "second_read") if k in summary}}
     with db.session(ctx) as s:
         v = s.get(ReportVersion, vid)
@@ -821,28 +859,30 @@ def stage_validate(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
             _maybe_auto_ai_check(s, ctx, v, issues, schema)
         from app import notify
         notify.build_finished(s, ctx, v, run=run, blocking=summary["blocking"])
-    return {**summary, "checks": "page checks only"} if kept else summary
+    # (`ocr_reused`: a quick check, which says nothing about how long a first one takes: estimates)
+    return {**summary, "checks": "page checks only"} if kept else {**summary, "ocr_reused": reused}
 
 
 def _kept_findings(s, v: ReportVersion) -> tuple[list, dict] | None:
     """After a change to the design alone, the findings of the checks that don't read the web
     page still hold when nothing they read has changed since they ran: the same data (minus
-    review decisions, which are applied afresh), checked by the same build of the app. They come
-    from this version's last run or, for a new draft made to re-design a live page, from the
-    version it was copied from. None: run every check."""
+    review decisions, which are applied afresh), checked by the same build of the app, or
+    approved and published already (an update of the app doesn't send figures a person approved
+    back through every check because their page gets a new colour). They come from this version's
+    last run or, for a new draft made to re-design a live page, from the version it was copied
+    from. None: run every check."""
     content = validation.checked_content_sha(v.schema_json)
     source = v
     if not v.validation_summary and v.created_from_version_id:
         source = s.get(ReportVersion, v.created_from_version_id)
         if source is None or not source.schema_json:
             return None
-        theirs = deepcopy(source.schema_json)      # a copy differs only in its version number
-        theirs["metadata"]["version"] = v.schema_json["metadata"]["version"]
-        if validation.checked_content_sha(theirs) != content:
+        if validation.figures_sha(source.schema_json) != validation.figures_sha(v.schema_json):
             return None
         content = validation.checked_content_sha(source.schema_json)
     prior = source.validation_summary or {}
-    if not (prior.get("checks_code") == code_version() and prior.get("checked_content_sha") == content
+    trusted = prior.get("checks_code") == code_version() or _same_figures_as(s, v) is not None
+    if not (trusted and prior.get("checked_content_sha") == content
             and prior.get("agents") and prior.get("consensus") is not None and "unconfirmed_fids" in prior):
         return None
     rows = s.scalars(select(ValidationIssue).where(ValidationIssue.version_id == source.id,
@@ -853,6 +893,17 @@ def _kept_findings(s, v: ReportVersion) -> tuple[list, dict] | None:
                               r.expected, r.actual, "open", None)
              for r in rows if r.check_name not in validation.PAGE_CHECKS and r.check_name != "reviewer_flag"]
     return found, prior
+
+
+def _same_figures_as(s, v: ReportVersion) -> uuid.UUID | None:
+    """The published version this draft was copied from, when the draft still has exactly its
+    figures, text and tables: only the design differs, and a person approved the rest."""
+    if v.published_at is not None or not v.created_from_version_id or not v.schema_json:
+        return None
+    source = s.get(ReportVersion, v.created_from_version_id)
+    if source is None or source.published_at is None or not source.schema_json:
+        return None
+    return source.id if validation.figures_sha(source.schema_json) == validation.figures_sha(v.schema_json) else None
 
 
 def _maybe_auto_ai_check(s, ctx: Context, v: ReportVersion, issues: list, schema: dict) -> None:

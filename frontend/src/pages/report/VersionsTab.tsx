@@ -39,7 +39,9 @@ export default function VersionsTab({ tenantId, report, current }: { tenantId: s
   // finished opens at Step 1. Without a step the page picked one itself (often Step 3).
   // The newest version's address has no ?version; an older one's names its number.
   const open = (v: Version) => {
-    const step = ["processing", "failed", "validation_issues"].includes(v.status) ? "verify"
+    // (a copy being built keeps the checks of the version it was made from: it opens at Review)
+    const step = v.status === "processing" && v.created_from_version_id ? "review"
+      : ["processing", "failed", "validation_issues"].includes(v.status) ? "verify"
       : STEPS.find((s) => s.key === here)?.key ?? "publish";
     navigate(reportPath(ws, report, step, { version: v.id === versions[0]?.id ? undefined : v.version_no }));
     window.scrollTo(0, 0);

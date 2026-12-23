@@ -181,16 +181,18 @@ def state(ctx) -> dict[str, Any]:
     """The workspace's plan, its allowance this month and any upgrade it asked for."""
     from sqlalchemy import text
 
-    from app import ai_usage, build_modes, db, page_meter, trial
+    from app import ai_usage, build_modes, db, page_meter, traffic, trial
     from app.config import get_settings
     a = ai_usage.allowance(ctx)                     # ends a paid month that is over first
     with db.session(ctx) as s:
         trial_state = trial.status(s, ctx.require_tenant())
         pages = page_meter.state(s, ctx.require_tenant())
         row = s.execute(text("""SELECT plan, plan_requested, plan_requested_at, plan_paid_through, plan_cancelled_at,
-                                       plan_next, plan_next_paid_through,
+                                       plan_next, plan_next_paid_through, trial_started_at,
                                        date_trunc('month', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS month_start
                                 FROM tenants WHERE id = :t"""), {"t": ctx.require_tenant()}).one()
+        views = traffic.state(s, ctx.require_tenant(), effective(row.plan, trial_state is not None),
+                              trial_start=row.trial_started_at if trial_state else None)
         from app import payments
         ready = payments.ready()
         quotes = {p["key"]: payments.plan_quote(s, ctx.require_tenant(), p["key"]) if ready else None for p in PLANS}
@@ -216,7 +218,9 @@ def state(ctx) -> dict[str, Any]:
             "cancelled_at": row.plan_cancelled_at.isoformat() if row.plan_cancelled_at else None,
             "month_start": month_start.isoformat(), "renews_on": renews.isoformat(),
             # The two allowances: AI credits, and PDF pages (app.page_meter).
-            "allowance": a, "pages": pages, "credit_usd": cfg.ai_credit_usd,
+            "allowance": a, "pages": pages,
+            # The site's page views this month against what the plan covers (app.traffic).
+            "traffic": views, "credit_usd": cfg.ai_credit_usd,
             # The AI credit limit, with what is used of it and when it starts again.
             "limits": [] if a["limit"] is None else [
                 {"key": "trial_credits", "name": "Free trial AI credits", "limit": a["limit"], "used": a["used"],
@@ -226,7 +230,7 @@ def state(ctx) -> dict[str, Any]:
             "trial": trial_state,
             "reference_pages": REFERENCE_PAGES, "build_credits": build,
             "payments_ready": ready,
-            "plans": [{**p, "payable": payable(p["key"]),
+            "plans": [{**p, "payable": payable(p["key"]), "views_month": traffic.limit_for(p["key"]),
                        # What choosing it now does: new, renew, upgrade (with the unused part of the
                        # current month taken off) or downgrade (starts when the paid month ends).
                        "quote": {"action": q["action"], "amount_inr": q["amount_paise"] / 100,

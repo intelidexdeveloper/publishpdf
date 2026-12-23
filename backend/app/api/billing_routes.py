@@ -7,7 +7,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, EmailStr, Field
 
-from app import billing, page_meter, payments, plans
+from app import billing, page_meter, payments, plans, usage_by_pdf
 from app.api.deps import require
 from app.tenancy import Context
 
@@ -44,6 +44,13 @@ def get_page_history(limit: int = Query(20, ge=1, le=200), offset: int = Query(0
                      ctx: Context = Depends(require("report.view"))) -> dict:
     """Each PDF that counted against the plan's pages, newest first."""
     return page_meter.history(ctx, limit=limit, offset=offset)
+
+
+@router.get("/usage/by-pdf")
+def get_usage_by_pdf(month: str | None = Query(None, pattern=r"^20\d{2}-(0[1-9]|1[0-2])$"),
+                     ctx: Context = Depends(require("report.view"))) -> dict:
+    """The pages and AI credits each PDF used: what the meters count now, or one calendar month."""
+    return usage_by_pdf.by_pdf(ctx, month)
 
 
 class PackIn(BaseModel):

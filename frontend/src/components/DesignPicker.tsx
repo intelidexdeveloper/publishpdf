@@ -37,7 +37,7 @@ const COLOUR_NAME = { primary: "Primary", secondary: "Accent", text: "Text", bac
 const FONTS = ["system", "serif", "Inter", "Roboto", "Open Sans", "Lato", "Montserrat", "Source Sans 3", "Noto Sans", "Nunito Sans", "Libre Franklin",
   "Mulish", "Raleway", "Merriweather", "Playfair Display", "Poppins", "IBM Plex Sans", "Work Sans", "DM Sans", "Manrope", "Lora", "PT Serif"];
 
-export default function DesignPicker({ tenantId, reportId, versionId, pdfReports = [], keepOwnDesign = false, current, onApply, applyLabel = "Use this design", busy, hideApply = false, onDraftChange }: {
+export default function DesignPicker({ tenantId, reportId, versionId, pdfReports = [], keepOwnDesign = false, current, onApply, applyLabel = "Use this design", busy, hideApply = false, onDraftChange, onReview }: {
   tenantId: string;
   reportId?: string;
   /** The report version whose own PDF "Match this report's PDF" reads (that source is offered only with it). */
@@ -54,6 +54,8 @@ export default function DesignPicker({ tenantId, reportId, versionId, pdfReports
   /** Leave the apply button out: the caller applies `onDraftChange`'s draft itself (the report wizard's footer). */
   hideApply?: boolean;
   onDraftChange?: (draft: DesignDraft) => void;
+  /** Brand & design: look at this design on the published reports, before applying it to them. */
+  onReview?: (reportId: string) => void;
 }) {
   // An unsaved design survives leaving the step (or the page) and coming back: it's kept for
   // this browser tab until it's applied — or until the saved design it started from changes.
@@ -115,7 +117,9 @@ export default function DesignPicker({ tenantId, reportId, versionId, pdfReports
   const pdfAsked = useRef<string | null>(restored?.source === "pdf" && restored.proposal ? pdfFrom?.versionId ?? null : null);
   // A report with a design of its own opens on its PDF without reading it ("Read the PDF again" does).
   // So does Brand & design: the saved workspace design shows until a report's PDF is asked for.
-  const holdPdf = useRef((keepOwnDesign || !reportId) && !restored);
+  // Coming back to a design changed by hand holds it too: reading the PDF would replace the colours
+  // just picked with the PDF's.
+  const holdPdf = useRef((keepOwnDesign || !reportId) && !restored?.proposal);
   const pdfVersion = pdfFrom?.versionId;
   useEffect(() => {
     if (source !== "pdf" || !pdfVersion || pdfAsked.current === pdfVersion || holdPdf.current) return;
@@ -254,8 +258,11 @@ export default function DesignPicker({ tenantId, reportId, versionId, pdfReports
                 Not applied yet. Use <strong>Apply design &amp; review</strong> at the bottom to use it. It's kept here if you step away.
               </p>
             )}
+            {onReview && (
+              <button type="button" className="primary lg" disabled={busy} onClick={() => onReview(pdfPick)}>Review on published reports →</button>
+            )}
             {!hideApply && (
-              <Button className="primary lg" busy={busy} busyLabel="Applying the design" onClick={() => onApply(theme, { mode })}>
+              <Button className={onReview ? "secondary lg" : "primary lg"} busy={busy} busyLabel="Applying the design" onClick={() => onApply(theme, { mode })}>
                 {applyLabel}
               </Button>
             )}
@@ -264,16 +271,19 @@ export default function DesignPicker({ tenantId, reportId, versionId, pdfReports
       </div>
       <section className="design-part design-preview" aria-labelledby="design-part-3">
         <h3 className="design-part-head" id="design-part-3"><span className="design-part-n" aria-hidden>3</span>Check the preview</h3>
-        <LivePreview tenantId={tenantId} reportId={reportId} theme={theme} />
+        {/* on Brand & design: the report picked above, so the preview is the one people expect */}
+        <LivePreview key={reportId ?? pdfPick} tenantId={tenantId} reportId={reportId ?? (pdfPick || undefined)} theme={theme} />
       </section>
     </div>
   );
 }
 
-function LivePreview({ tenantId, reportId, theme }: { tenantId: string; reportId?: string; theme: ThemeT }) {
+/** A report's page in `theme`. Give it a `key` of the report, so another report starts afresh. */
+export function LivePreview({ tenantId, reportId, theme, caption = "Your report in this design. Nothing is saved until you apply it." }: { tenantId: string; reportId?: string; theme: ThemeT; caption?: string }) {
   const [html, setHtml] = useState("");
   const [pending, setPending] = useState(true);
   const [failed, setFailed] = useState<string | null>(null);
+  const [exact, setExact] = useState(false);      // an "Exact PDF look" page: its pages keep their own colours
   const timer = useRef<number>();
   const seq = useRef(0);   // only the latest request may update the preview
   // The footer (the "Powered by" credit) is at the very bottom of the preview: when a footer
@@ -321,11 +331,15 @@ function LivePreview({ tenantId, reportId, theme }: { tenantId: string; reportId
         // A gateway that timed out (no answer from the app itself): ask once more.
         if ([502, 503, 504].includes(res.status) && n === seq.current) res = await ask();
         if (n !== seq.current) return;
-        if (res.status === 204) return;           // overtaken by a newer preview, which is drawn instead
+        // Overtaken by a newer preview of this person's (another tab's, as this one is the newest
+        // here): ask once more, rather than leave the frame empty.
+        if (res.status === 204) res = await ask();
+        if (n !== seq.current || res.status === 204) return;
         if (res.ok) {
           // The preview's base is about:srcdoc (so its links can't load the dashboard inside
           // the frame); its images and fonts need this site's address spelled out.
           setHtml((await res.text()).split("__PPDF_APP_ORIGIN__").join(window.location.origin));
+          setExact(res.headers.get("X-Preview-Edition") === "exact");
           setFailed(null);
         } else {
           const body = await res.json().catch(() => ({} as { detail?: unknown }));
@@ -342,9 +356,19 @@ function LivePreview({ tenantId, reportId, theme }: { tenantId: string; reportId
   }, [tenantId, reportId, theme, page]);
   return (
     <div className="card live-preview">
-      <div className="toolbar live-preview-bar"><span className="muted small">Your report in this design. Nothing is saved until you apply it.</span>{pending && <Spinner label="Updating the preview" />}</div>
-      {failed && <p className="error small" role="alert">{failed}</p>}
-      <iframe ref={frame} title="Design preview" srcDoc={html} sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" onLoad={onFrameLoad} />
+      <div className="toolbar live-preview-bar"><span className="muted small">{caption}</span>{pending && <Spinner label="Updating the preview" />}</div>
+      {exact && <p className="callout info small" style={{ margin: "0 0 8px" }}><strong>This report uses the Exact PDF look, so its pages stay exactly as printed.</strong> Colours
+        and fonts change only what's around them: the header, menu, buttons, links and footer.</p>}
+      {failed && html && <p className="error small" role="alert">{failed}</p>}
+      {!html && (
+        // (an empty white frame looked like a page with nothing on it)
+        <div className="preview-wait">
+          {failed ? <p className="error small" role="alert">{failed}</p>
+            : pending ? <><Spinner label="Drawing the report" /><p className="muted small">Drawing your report. A long one can take a little while the first time.</p></>
+            : <p className="muted small">The preview is open in another tab. Change something here to show it.</p>}
+        </div>
+      )}
+      <iframe hidden={!html} ref={frame} title="Design preview" srcDoc={html} sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" onLoad={onFrameLoad} />
     </div>
   );
 }

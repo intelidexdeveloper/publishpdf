@@ -69,6 +69,18 @@
 .bp-value { color: var(--text-2); text-align: right; max-width: min(420px, 100%); overflow-wrap: anywhere; }
 .bp-num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bp-use-n { flex-direction: column; align-items: flex-end; gap: 0; }
+.card + .bp-section, .bp-section + .card { margin-top: 12px; }
+.bp-traffic { display: grid; gap: 6px; padding: 12px 0 4px; }
+.bp-traffic p { margin: 0; }
+.bp-pdf-uses .bp-row { align-items: flex-start; }
+.bp-pdf-uses .bp-use-n { min-width: 112px; }
+@media (max-width: 640px) {
+  .bp-pdf-uses .bp-row { flex-wrap: wrap; justify-content: flex-end; gap: 6px 14px; }
+  .bp-pdf-uses .bp-row-main { flex: 1 1 calc(100% - 48px); }
+}
+.bp-pdf-total { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 12px 0 2px; border-top: 1px solid var(--border); font-size: 14px; }
+.bp-pdf-total > :first-child { flex: 1; }
+.bp-pdf-total .bp-num { min-width: 112px; text-align: right; font-weight: 650; color: var(--text); }
 .bp-use-n .bp-num { font-weight: 650; color: var(--text); }
 
 /* label above value, for the narrow column */

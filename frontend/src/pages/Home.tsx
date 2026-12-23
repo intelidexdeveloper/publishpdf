@@ -1,15 +1,20 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
+import { useState } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, formatDateTime, REPORT_TYPE_LABEL, useTenantRole, type Report } from "../api";
 import { useMe } from "../App";
 import { Dropzone } from "../components/UploadFlow";
 import { SkeletonCards } from "../components/Spinner";
 import { reportPath } from "../paths";
+import { isShown, searchReports, SHOWS, type Show } from "../reportList";
+import { reportName } from "../reportName";
 import { useReports, useTenantId, useWorkspaceSlug } from "../workspace";
 
 const STATUS_CLASS: Record<string, string> = {
   Live: "ok", "Needs review": "info", "Validation issues": "bad", Processing: "warn", Failed: "bad", "Draft changes": "info",
 };
+
+const CARDS = 60;      // cards drawn at a time: a long list stays quick, "Show more" adds the next
 
 function progress(r: Report): ("done" | "bad" | "")[] {
   const v = r.latest_version;
@@ -33,6 +38,22 @@ export default function Home() {
     queryFn: () => api<{ domain: { hostname: string; status: string } | null; site_origin: string; custom_domain_live: boolean }>(`/api/tenants/${tenantId}/domain`),
   });
   const list = reports.data?.reports ?? [];
+  // What the list shows is in the address (?show=drafts&q=itc), so it can be linked to, and going
+  // back from a report returns to the same list.
+  const [params, setParams] = useSearchParams();
+  const show = SHOWS.find((x) => x.key === params.get("show"))?.key ?? "all";
+  const typed = params.get("q") ?? "";
+  const [cards, setCards] = useState(CARDS);
+  const narrow = (next: { show?: Show; q?: string }) => {
+    const n = new URLSearchParams(params);
+    const to = { show, q: typed, ...next };
+    if (to.show === "all") n.delete("show"); else n.set("show", to.show);
+    if (to.q) n.set("q", to.q); else n.delete("q");
+    setParams(n, { replace: true });
+    setCards(CARDS);
+  };
+  const named = searchReports(list, typed, (r) => `${reportName(r)} ${r.status}`);
+  const found = named.filter((r) => isShown(r, show));
 
   return (
     <div className="stack" style={{ gap: 24 }}>
@@ -59,9 +80,18 @@ export default function Home() {
           <div className="toolbar" style={{ marginBottom: 12 }}>
             <h2 style={{ margin: 0 }}>Your PDFs</h2>
             <span className="muted small">{list.length}</span>
+            <input className="pdf-search" type="search" value={typed} onChange={(e) => narrow({ q: e.target.value })} placeholder="Search by company, period or type" aria-label="Search your PDFs" />
+            <div className="seg" role="group" aria-label="Which PDFs to show">
+              {SHOWS.map((x) => <button key={x.key} type="button" className={show === x.key ? "active" : ""} aria-pressed={show === x.key}
+                onClick={() => narrow({ show: x.key })}>{x.label} ({named.filter((r) => isShown(r, x.key)).length})</button>)}
+            </div>
           </div>
+          {!found.length && (
+            <p className="muted" role="status">{typed ? `No ${show === "drafts" ? "draft" : show === "live" ? "live PDF" : "PDF"} matches “${typed}”.` : show === "drafts" ? "No drafts: everything is published." : "Nothing is published yet."}{" "}
+              <button type="button" className="link" onClick={() => narrow({ show: "all", q: "" })}>Show all PDFs</button></p>
+          )}
           <div className="report-grid">
-            {list.map((r) => {
+            {found.slice(0, cards).map((r) => {
               const v = r.latest_version;
               const steps = progress(r);
               return (
@@ -89,6 +119,7 @@ export default function Home() {
               );
             })}
           </div>
+          {found.length > cards && <button type="button" className="secondary" style={{ marginTop: 14 }} onClick={() => setCards(cards + CARDS)}>Show more ({found.length - cards})</button>}
         </section>
       )}
     </div>

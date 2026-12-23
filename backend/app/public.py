@@ -33,7 +33,7 @@ from sqlalchemy import select
 from app import db, search, storage
 from app.config import get_settings
 from app.models import Domain, EdgeHit, Tenant, TenantSettings
-from app.render import public_urls
+from app.render import public_urls, social
 from app.render.site import robots_txt
 from app.reports import SITE_MANIFEST
 from app.storage import StorageError
@@ -493,7 +493,9 @@ def _serve(site: Site, host: str, req_path: str, request: Request, mount: str = 
         text = (public_urls.sitemap(text, site.origin) if req_path == "/sitemap.xml"
                 else public_urls.site_text(text, site.origin, manifest, workspace_path=None if is_report else target))
         if ctype.startswith("text/html"):
-            text = public_urls.html_language(text)
+            text = public_urls.html_language(social.descriptions(text))
+            if is_report and (pic := _share_picture(manifest, target)):
+                text = social.picture(text, site.origin + public_urls.report_path(pic[0]), size=pic[1])
             headers["Content-Language"] = "en-US"
             if hidden:
                 text = text.replace("<head>", '<head><meta name="robots" content="noindex, nofollow">', 1)
@@ -514,6 +516,21 @@ def _serve(site: Site, host: str, req_path: str, request: Request, mount: str = 
     if ctype == "application/pdf":
         headers["Content-Disposition"] = "inline"
     return Response(data, media_type=ctype, headers=headers)
+
+
+def _share_picture(manifest: dict, page: str) -> tuple[str, tuple[int, int] | None] | None:
+    """(path, size) of the picture a report page's shared link shows: its report's card, or its cover
+    on a site not rebuilt since cards were added; None with neither."""
+    from app.site_covers import SHARE_SIZE
+    paths = manifest.get("paths", {})
+    rid = (paths.get(page) or {}).get("report_id")
+    r = next((r for r in manifest.get("reports", ()) if rid and r.get("report_id") == rid), None)
+    if r is None:
+        return None
+    if r.get("share") in paths:
+        return r["share"], SHARE_SIZE
+    cover = r["base"] + "cover.webp"
+    return (cover, None) if cover in paths else None
 
 
 def _ctype(key: str) -> str:

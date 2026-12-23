@@ -14,7 +14,9 @@ Checks
 
 from __future__ import annotations
 
+import hashlib
 import html.parser
+import json
 import logging
 import re
 import unicodedata
@@ -236,6 +238,41 @@ def _ocr_workers() -> int:
     return max(2, process_workers(cap=16))
 
 
+class OcrReads(dict):
+    """{figure id: its OCR readings}. `failed`: the figures whose batch Tesseract failed or timed
+    out on; their readings are short of one, so they are never kept for the next run."""
+
+    def __init__(self, *a) -> None:
+        super().__init__(*a)
+        self.failed: set[str] = set()
+
+
+def read_key(f: dict) -> str:
+    """Everything of a figure its OCR readings depend on, besides the PDF and this build of the app:
+    where it is printed, and the value and kind a reading is compared with (reading stops once one
+    agrees, so a corrected value is always read again)."""
+    src = f["source"]
+    blob = json.dumps([f["raw"], f["kind"], src["page"], src["bbox"], src.get("parts"), src.get("turn")])
+    return hashlib.sha256(blob.encode()).hexdigest()[:24]
+
+
+def _reads_reusing(figs: list[dict], known: dict[str, list[str]] | None, read) -> dict[str, list[str]]:
+    """`read(figures)` for the figures whose readings aren't in `known` ({read_key: readings} from
+    earlier runs on the same PDF by the same build of the app), and the known ones as they were. A
+    figure's readings never depend on the other figures read with it (ocr.read_batch), so the
+    result is the same as reading every figure again. New readings are added to `known`."""
+    if known is None:
+        return read(figs)
+    out = {f["id"]: list(known[k]) for f in figs if (k := read_key(f)) in known}
+    todo = [f for f in figs if f["id"] not in out]
+    if todo:
+        got = read(todo)
+        failed = getattr(got, "failed", set())
+        known.update({read_key(f): list(got[f["id"]]) for f in todo if f["id"] in got and f["id"] not in failed})
+        out.update(got)
+    return out
+
+
 def reextraction_reads(figs: list[dict], doc: pymupdf.Document, workers: int) -> dict[str, list[str]]:
     """Every OCR reading of each figure's region. Pass 1 reads crops in batches (one
     Tesseract call per ~40 figures); anything not confirmed is read again, batched at a
@@ -291,7 +328,7 @@ def reextraction_reads(figs: list[dict], doc: pymupdf.Document, workers: int) ->
             x += i.width + 40
         return sheet
 
-    reads: dict[str, list[str]] = {f["id"]: [] for f in figs}
+    reads = OcrReads({f["id"]: [] for f in figs})
     ok = lambda f: any(reextraction_matches(f["raw"], r, f["kind"]) for r in reads[f["id"]])  # noqa: E731
 
     def batched(group: list[dict], dpi: int, **how) -> None:
@@ -309,6 +346,7 @@ def reextraction_reads(figs: list[dict], doc: pymupdf.Document, workers: int) ->
                 except Exception as e:  # noqa: BLE001 — a failed or timed-out batch: its figures are read singly below
                     log.warning("OCR batch of %d crops failed (%s); reading them one by one", len(b), type(e).__name__)
                     texts = [""] * len(b)
+                    reads.failed.update(f["id"] for f in b)
                 for f, t in zip(b, texts):
                     reads[f["id"]].append(t)
 
@@ -359,10 +397,11 @@ def _unbracketed(read: str) -> str:
 def check_reextraction(schema: dict, doc: pymupdf.Document | None, workers: int | None = None,
                        verified: set[str] | None = None, text_confirmed: set[str] | None = None,
                        reads: dict[str, list[str]] | None = None, checked: set[str] | None = None,
-                       tiebreak=None) -> list[Issue]:
+                       tiebreak=None, known_reads: dict[str, list[str]] | None = None) -> list[Issue]:
     """Render each figure's region and read it with OCR (a different method from the
     text layer). A figure passes only if a reading agrees exactly on digits, sign and kind.
     `reads` can come from reextraction_reads_parallel (run alongside other checks).
+    `known_reads`: readings kept from earlier runs on this PDF (_reads_reusing).
     `tiebreak`: when most OCR readings contradict a text-layer value that both PDF parsers
     confirm, one more reading of the printed figure decides (tiebreak([(figure, crop png)]) ->
     {fid: reading or None}, at most TIEBREAK_MAX figures a report): a reading that gives the
@@ -373,7 +412,8 @@ def check_reextraction(schema: dict, doc: pymupdf.Document | None, workers: int 
         checked.update(f["id"] for f in figs)
     issues, outvoted = [], []
     if reads is None:                       # (the same chunks as the pool reads: the same readings)
-        reads = reextraction_reads_chunked(figs, doc, workers or _ocr_workers())
+        reads = _reads_reusing(figs, known_reads,
+                               lambda todo: reextraction_reads_chunked(todo, doc, workers or _ocr_workers()))
     # (a note's own number is printed in brackets, "(1)", its brackets text: the re-read is matched
     # without them, so it reads as the note's number, never as a negative amount)
     ok = lambda f: any(reextraction_matches(f["raw"], _unbracketed(r) if f.get("note_number") else r, f["kind"])  # noqa: E731
@@ -507,16 +547,23 @@ def reread_chunks(figs: list[dict]) -> list[list[dict]]:
 
 def reextraction_reads_chunked(figs: list[dict], doc: pymupdf.Document, workers: int) -> dict[str, list[str]]:
     """reextraction_reads chunk by chunk (reread_chunks), in this process."""
-    out: dict[str, list[str]] = {}
+    out = OcrReads()
     for c in reread_chunks(figs):
-        out.update(reextraction_reads(c, doc, workers))
+        got = reextraction_reads(c, doc, workers)
+        out.update(got)
+        out.failed |= getattr(got, "failed", set())
     return out
 
 
-def reextraction_reads_parallel(schema: dict, pdf_bytes: bytes, pool=None) -> dict[str, list[str]]:
+def reextraction_reads_parallel(schema: dict, pdf_bytes: bytes, pool=None,
+                                known_reads: dict[str, list[str]] | None = None) -> dict[str, list[str]]:
     """The OCR readings for every figure, its chunks (reread_chunks) across processes (cutting
     crops is single-threaded per PDF document). The same readings as one process, sooner."""
     figs = [f for f in _active(schema) if f["kind"] in REEXTRACT_KINDS]
+    return _reads_reusing(figs, known_reads, lambda todo: _reads_in_pool(todo, pdf_bytes, pool))
+
+
+def _reads_in_pool(figs: list[dict], pdf_bytes: bytes, pool) -> dict[str, list[str]]:
     from app.runtime import process_workers
     cores = process_workers(cap=16)
     # Always the same split for the same document, whatever the machine: results must not
@@ -530,9 +577,11 @@ def reextraction_reads_parallel(schema: dict, pdf_bytes: bytes, pool=None) -> di
         finally:
             doc.close()
     futures = [pool.submit(_reads_chunk, pdf_bytes, c, per) for c in chunks]
-    merged: dict[str, list[str]] = {}
+    merged = OcrReads()
     for fut in futures:
-        merged.update(fut.result())
+        got = fut.result()
+        merged.update(got)
+        merged.failed |= getattr(got, "failed", set())
     return merged
 
 
@@ -1689,21 +1738,23 @@ def _check_pool(schema: dict):
         return None
 
 
-def _safe_reads(schema: dict, pdf_bytes: bytes, pool) -> dict[str, list[str]] | None:
+def _safe_reads(schema: dict, pdf_bytes: bytes, pool, known_reads: dict[str, list[str]] | None = None) -> dict[str, list[str]] | None:
     """OCR readings from the pool; None (so the check reads in-process) if the pool fails."""
     try:
-        return reextraction_reads_parallel(schema, pdf_bytes, pool)
+        return reextraction_reads_parallel(schema, pdf_bytes, pool, known_reads)
     except Exception:  # noqa: BLE001
         return None
 
 
 def run_all(schema: dict, pdf_bytes: bytes, artifact: dict, bundle_files: dict[str, bytes] | None,
             *, threshold: float, reextract: bool = True, progress=None,
-            page_map: list[dict] | None = None, tiebreak=None) -> tuple[list[Issue], dict[str, Any]]:
+            page_map: list[dict] | None = None, tiebreak=None,
+            known_reads: dict[str, list[str]] | None = None) -> tuple[list[Issue], dict[str, Any]]:
     """Runs every validation agent. Each positive confirmation is tallied per figure, so
     the summary can say how many independent agents agreed on each value, and each agent
     records which figures it looked at, so the summary can say how far each one reached.
-    `tiebreak`: the re-read's one more reading of outvoted values (check_reextraction)."""
+    `tiebreak`: the re-read's one more reading of outvoted values (check_reextraction).
+    `known_reads`: OCR readings kept from earlier runs on this PDF; new ones are added to it."""
     doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     verified: dict[str, set[str]] = {k: set() for k, *_ in AGENTS}
     checked: dict[str, set[str]] = {k: set() for k, *_ in AGENTS}
@@ -1734,7 +1785,7 @@ def run_all(schema: dict, pdf_bytes: bytes, artifact: dict, bundle_files: dict[s
         if pool:
             import threading
             box: dict = {}
-            th = threading.Thread(target=lambda: box.update(r=_safe_reads(schema, pdf_bytes, pool)), daemon=True)
+            th = threading.Thread(target=lambda: box.update(r=_safe_reads(schema, pdf_bytes, pool, known_reads)), daemon=True)
             th.start()
             reads_future = (th, box)
         issues += step("Source trace", lambda: check_traceability(schema, doc, artifact, verified["traceability"],
@@ -1757,7 +1808,8 @@ def run_all(schema: dict, pdf_bytes: bytes, artifact: dict, bundle_files: dict[s
                     reads = reads_future[1].get("r")
                 return check_reextraction(schema, doc, verified=verified["re_extraction"],
                                           text_confirmed=verified["traceability"] & verified["second_parser"], reads=reads,
-                                          checked=checked["re_extraction"], tiebreak=tiebreak)
+                                          checked=checked["re_extraction"], tiebreak=tiebreak,
+                                          known_reads=known_reads)
             issues += step("Visual re-read", reread)
     finally:
         if pool:
@@ -1973,6 +2025,13 @@ def checked_content_sha(schema: dict) -> str:
     figs = {k: {fk: fv for fk, fv in f.items() if fk not in REVIEW_ONLY_KEYS} for k, f in schema["figures"].items()}
     core = {**{k: v for k, v in schema.items() if k not in ("figures", "acknowledged")}, "figures": figs}
     return hashlib.sha256(json.dumps(core, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def figures_sha(schema: dict) -> str:
+    """`checked_content_sha` without what a copy of a version changes by itself: its version number,
+    and the names given to chapters printed as numbers only (titles and addresses, never a figure)."""
+    meta = {k: v for k, v in (schema.get("metadata") or {}).items() if k != "version"}
+    return checked_content_sha({**{k: v for k, v in schema.items() if k != "chapter_names"}, "metadata": meta})
 
 
 # Checks that each say "this one value may be misread". When several flag the same figure

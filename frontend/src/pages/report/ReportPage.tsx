@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, ApiError, del, DESIGN_SOURCE_LABEL, designSourceOf, put, REPORT_TYPE_LABEL, toDecide, useTenantRole, type Report, type VersionDetail } from "../../api";
+import { api, ApiError, del, DESIGN_SOURCE_LABEL, designSourceOf, post, put, REPORT_TYPE_LABEL, toDecide, useTenantRole, verifying, type Report, type VersionDetail } from "../../api";
 import { useMe } from "../../App";
 import DesignPicker, { type DesignDraft, type ThemeT } from "../../components/DesignPicker";
 import PreviewTab, { PublishPanel } from "./PreviewTab";
@@ -87,7 +87,7 @@ export default function ReportPage() {
   useBuildDoneNotice(v, report.data ? `${report.data.company_name}: ${report.data.period_label}` : "Your report");
   const blocked = !!v && (v.status === "validation_issues" || v.status === "failed");
   // Opened fresh: Step 1 until it's done, then Review. (The design was chosen at upload.)
-  const defaultStep: Step = !v || v.status === "processing" || blocked ? "verify" : v.published_at ? "publish" : "review";
+  const defaultStep: Step = !v || verifying(v) || blocked ? "verify" : v.published_at ? "publish" : "review";
   // An unknown step (an old link, say) opens the step this version is at. /design is not a step:
   // it's where a report's design is changed after the upload (from Review), shown under Review.
   const askedStep = (stepInPath ?? null) as Page | null;
@@ -126,12 +126,12 @@ export default function ReportPage() {
     </div>
   );
   const r = report.data;
-  const verifyDone = !!v && !["processing", "failed", "validation_issues"].includes(v.status);
+  const verifyDone = !!v && !verifying(v) && !blocked && !(v.status === "processing" && v.steps?.verify !== "done");
   // (changing the design is part of Review)
   const at = STEP_ORDER.indexOf(designing ? "review" : (step as Step));
   const source = designSourceOf(v, r);
   const steps: { key: Step; sub: string; state: "done" | "blocked" | "" }[] = [
-    { key: "verify", sub: v?.status === "processing" ? "In progress" : blocked ? (v?.status === "failed" ? "Failed" : `${v ? toDecide(v) : ""} to resolve`) : "All figures checked", state: verifyDone ? "done" : blocked ? "blocked" : "" },
+    { key: "verify", sub: !v || verifying(v) ? "In progress" : blocked ? (v.status === "failed" ? "Failed" : `${toDecide(v)} to resolve`) : "All figures checked", state: verifyDone ? "done" : blocked ? "blocked" : "" },
     { key: "review", sub: `Design: ${DESIGN_SOURCE_LABEL[source] ?? DESIGN_SOURCE_LABEL.pdf}`, state: v?.published_at || (verifyDone && at > 1) ? "done" : "" },
     { key: "publish", sub: v?.is_live ? "Live" : r.live_version_id ? "Older version live" : "Not published", state: v?.is_live ? "done" : "" },
   ];
@@ -270,6 +270,19 @@ function ReviewStep({ tenantId, report, version, back, isAdmin, onDesign, onCont
   });
   const rebuilding = version.status === "processing";
   const open = toDecide(version);
+  const [copyErr, setCopyErr] = useState<string | null>(null);
+  const editCopy = useEditCopy(tenantId, report, setCopyErr);
+  // A new design of the live page, its figures untouched: published from here, in one go.
+  const direct = isAdmin && !!version.same_figures_as_live && version.status === "needs_review" && open === 0 && !version.disclaimer_problem;
+  const qc = useQueryClient();
+  const publish = useMutation({
+    mutationFn: () => post(`/api/tenants/${tenantId}/reports/${report.id}/versions/${version.id}/publish`, { confirm_reviewed: false }),
+    onSuccess: async () => {
+      await Promise.all(["report", "version", "reports"].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+      onContinue();
+    },
+    onError: (e: Error) => setCopyErr(e.message),
+  });
   return (
     <div className="stack">
       <div className="toolbar" style={{ justifyContent: "space-between" }}>
@@ -278,18 +291,24 @@ function ReviewStep({ tenantId, report, version, back, isAdmin, onDesign, onCont
           <button className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")}>Checks & issues{open ? ` (${open})` : ""}</button>
           <button className={tab === "data" ? "active" : ""} onClick={() => setTab("data")}>Extracted data</button>
         </div>
-        {isAdmin && (!version.published_at || version.is_live) && <button type="button" className="secondary small" onClick={onDesign}>Change the design</button>}
+        <span className="btn-row">
+          {isAdmin && version.published_at && version.schema_sha256 && <Button className="secondary small" busy={editCopy.isPending} busyLabel="Making a copy to edit"
+            title="Change the figures in a copy; the live page stays until you publish it" onClick={() => editCopy.mutate(version.id)}>Edit this page</Button>}
+          {isAdmin && (!version.published_at || version.is_live) && <button type="button" className="secondary small" onClick={onDesign}>Change the design</button>}
+        </span>
       </div>
+      {copyErr && <p className="error small" role="alert">{copyErr}</p>}
       {report.live_version_id && !version.published_at && (
         <p className="callout info small" style={{ margin: 0 }}><strong>This is a draft. Your live page hasn't changed yet.</strong> Publish the draft to put these changes on it.</p>
       )}
-      {rebuilding && <div className="callout info row" style={{ gap: 10 }}><Spinner label="Rebuilding" /> Rebuilding the page. This view updates when it's ready.</div>}
+      {rebuilding && <div className="callout info row" style={{ gap: 10 }}><Spinner label="Rebuilding" /> Updating the page and checking it. You can keep editing here; this view refreshes by itself.</div>}
       {tab === "page" && <PreviewTab tenantId={tenantId} report={report} version={version} hidePublish />}
       {tab === "issues" && <ValidationTab tenantId={tenantId} report={report} version={version} />}
       {tab === "data" && <SchemaTab tenantId={tenantId} report={report} version={version} />}
       <WizardFooter back={back}
-        hint={tab === "page" ? "Check that headings, tables and key numbers match the PDF. Looks right? Continue to approve and publish." : "When you're happy with the page, continue to approve and publish."}
-        next={{
+        hint={direct ? "Only the design changed. The figures are the same as on your live page, so there's nothing to verify again." : tab === "page" ? `Check that headings, tables and key numbers match the PDF.${isAdmin && !version.published_at ? " To correct a number, click it on the page." : ""} Looks right? Continue to approve and publish.` : "When you're happy with the page, continue to approve and publish."}
+        extra={direct && <button type="button" className="link" onClick={onContinue}>{STEP.publish.title}: see details</button>}
+        next={direct ? { label: "Publish new design", busy: publish.isPending, busyLabel: "Publishing", onClick: () => { setCopyErr(null); publish.mutate(); } } : {
           label: `Next: ${STEP.publish.title} →`, onClick: onContinue,
           disabled: rebuilding || open > 0, waiting: rebuilding,
           reason: rebuilding ? undefined : `Resolve ${open} blocking figure${open === 1 ? "" : "s"} first (Checks & issues).`,
@@ -338,7 +357,7 @@ function PublishStep({ tenantId, report, version, isAdmin, back, onGo }: { tenan
             : !isAdmin ? "A workspace admin approves and publishes this page."
             : version.status === "processing" || version.open_blocking > 0 || !version.validated_current || !!version.disclaimer_problem
               ? "Publishing unlocks once the items listed above are sorted."
-              : "Last step: tick the review box above, then Approve and publish."}
+              : version.same_figures_as_live ? "Last step: Approve and publish, above." : "Last step: tick the review box above, then Approve and publish."}
           next={!version.published_at && isAdmin ? {
             // the Approve button is in the panel at the top: take people to it, never a dead end
             label: `Go to ${STEP.publish.title} ↑`,

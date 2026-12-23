@@ -394,6 +394,39 @@ def apply_design(s: Session, ctx: Context, report: Report, override: dict | None
     return {"version_id": str(latest.id), "job_id": str(job.id), "rebuilt": True}
 
 
+def apply_workspace_design(s: Session, ctx: Context, report: Report) -> dict | None:
+    """Put the workspace's Brand & design on one published report, in a draft: {report_id,
+    version_id}, or None when its live page is in that design already (or it has none to change).
+
+    The workspace's colours and fonts become the report's own: every report has a design of its
+    own (its PDF's, unless another was picked), which wins over the workspace's, so a draft made
+    without this looks exactly like the live page. The rest (logo, header, spacing, footer) keeps
+    following the workspace. A draft already waiting is rebuilt in the design (its corrections
+    stay), so applying again never adds a second one; otherwise the draft starts from the live
+    page, also when that isn't the newest version (after a roll back)."""
+    if report.live_version_id is None or report.deleted_at is not None:
+        return None
+    t = theming.validate(settings_for(s, ctx).theme or {})
+    override = {"colors": dict(t["colors"]), "typography": dict(t["typography"])}
+    latest = s.scalars(select(ReportVersion).where(ReportVersion.report_id == report.id)
+                       .order_by(ReportVersion.version_no.desc())).first()
+    if latest is not None and latest.published_at is None:
+        done = apply_design(s, ctx, report, override)
+        # (no build of its own while its PDF is still being read: that build is in this design)
+        return {"report_id": str(report.id), "version_id": done["version_id"] or str(latest.id)}
+    live = s.get(ReportVersion, report.live_version_id)
+    if live is None or not live.schema_json:
+        return None
+    before = report.theme_override
+    report.theme_override = override
+    if before != override:
+        audit.record(s, ctx, "theme.report_override_changed", target_type="report", target_id=report.id,
+                     before={"theme_override": before}, after={"theme_override": override, "source": "workspace"})
+    if built_design(live) == design_for(settings_for(s, ctx), override)[0]:
+        return None
+    return {"report_id": str(report.id), "version_id": str(new_draft_from(s, ctx, live, design_only=True).id)}
+
+
 def designs_for_older_reports() -> int:
     """Reports saved before every report had a design of its own followed the workspace's Brand
     & design colours and fonts. Each one now gets its own PDF's (the plain default when the PDF
@@ -1131,8 +1164,19 @@ def apply_changes(s: Session, ctx: Context, v: ReportVersion) -> Job | None:
 # ------------------------------------------------------------------ publish / rollback
 
 
+def same_figures_as_live(v: ReportVersion, live_id: uuid.UUID | None) -> bool:
+    """The draft is the live page in a new design: the checks found its figures, text and tables to be
+    exactly the live version's, which were approved when that was published (pipeline._same_figures_as),
+    and nothing changed since. It can be published without going over the figures again."""
+    return bool(live_id and v.published_at is None and v.schema_sha256
+                and v.validated_schema_sha256 == v.schema_sha256 and v.validated_bundle_sha256 == v.bundle_sha256
+                and (v.validation_summary or {}).get("same_figures_as") == str(live_id))
+
+
 def publish(s: Session, ctx: Context, v: ReportVersion, *, confirm_reviewed: bool) -> ReportVersion:
-    if not confirm_reviewed:
+    live_id = s.scalar(select(Report.live_version_id).where(Report.id == v.report_id))
+    design_only = same_figures_as_live(v, live_id)
+    if not confirm_reviewed and not design_only:
         raise ReportError("Tick the box to confirm you have reviewed the figures.")
     if v.published_at is not None:
         raise ReportError("This version is already published.", 409)
@@ -1159,14 +1203,20 @@ def publish(s: Session, ctx: Context, v: ReportVersion, *, confirm_reviewed: boo
         prev = s.get(ReportVersion, previous)
         if prev is not None:
             prev.status = "superseded"
-    v.status, v.published_at, v.published_by, v.review_confirmed_by = "published", _now(), ctx.user_id, ctx.user_id
+    # (who confirmed the figures: the publisher, or for a new design alone whoever approved them on the live page)
+    approved_by = ctx.user_id
+    if not confirm_reviewed:
+        live = s.get(ReportVersion, live_id)
+        approved_by = live.review_confirmed_by if live is not None else None
+    v.status, v.published_at, v.published_by, v.review_confirmed_by = "published", _now(), ctx.user_id, approved_by
     report.live_version_id = v.id
     s.flush()
     audit.record(s, ctx, "report.published", target_type="report_version", target_id=v.id,
                  before={"live_version_id": str(previous) if previous else None},
                  after={"live_version_id": str(v.id), "version": v.version_no, "schema_sha256": v.schema_sha256,
                         "bundle_sha256": v.bundle_sha256, "source_sha256": v.source_sha256,
-                        "review_confirmed": True})
+                        "review_confirmed": bool(confirm_reviewed),
+                        **({"design_only": True, "figures_approved_in": str(live_id)} if design_only else {})})
     rebuild_site(s, ctx)
     return v
 
@@ -1388,6 +1438,7 @@ def rebuild_site(s: Session, ctx: Context) -> dict:
     from app import site_covers, trial
     entries: list[dict] = []
     newest_cover = None
+    new_cards = 0
     paths: dict[str, dict] = {}
     for r, v in _live_reports(s):
         m = v.schema_json["metadata"]
@@ -1408,9 +1459,16 @@ def rebuild_site(s: Session, ctx: Context) -> dict:
                                and rel not in (prefix + "index.html", prefix + "overview/index.html"))
         lp, lt = docmeta.listing_labels(m)
         pic = site_covers.cover(ctx, v.source_sha256)
+        share_at = None
         if pic:
             paths[base + "cover.webp"] = {"key": pic["key"], "report_id": str(r.id), "version_id": str(v.id),
                                           "content_type": "image/webp"}
+            card = site_covers.report_card(ctx, theme, v.source_sha256, pic, make=new_cards < site_covers.NEW_CARDS)
+            share_at = base + card["name"] if card else None
+            if card:
+                new_cards += bool(card.get("new"))
+                paths[share_at] = {"key": card["key"], "report_id": str(r.id), "version_id": str(v.id),
+                                              "content_type": "image/jpeg"}
         chapters: list[dict] = []
         if not entries:             # the newest report: shown on the home page with its cover and contents
             newest_cover = pic
@@ -1427,7 +1485,7 @@ def rebuild_site(s: Session, ctx: Context) -> dict:
                         "section_pages": section_pages,
                         "lastmod": v.published_at.date().isoformat() if v.published_at else None,
                         "sort": _archive_order(m, v.published_at),
-                        "report_id": str(r.id)})
+                        "share": share_at, "report_id": str(r.id)})
     company = reports[0].company_name if reports else tenant.name
     share = site_covers.share_card(ctx, theme, newest_cover["key"]) if newest_cover else None
     # (named by what it shows: link previews keep a picture's address for weeks)
@@ -1448,7 +1506,7 @@ def rebuild_site(s: Session, ctx: Context) -> dict:
         paths["/assets/" + theme["logo"]["key"].split("/")[-1]] = {"key": theme["logo"]["key"]}
     manifest = {"generated_at": _now().isoformat(), "paths": paths,
                 "latest": entries[0]["base"] if entries else None,
-                "reports": [{k: e[k] for k in ("base", "period_label", "type_label", "report_id")} for e in entries]}
+                "reports": [{k: e[k] for k in ("base", "period_label", "type_label", "report_id", "share")} for e in entries]}
     storage.put(ctx, SITE_MANIFEST, json.dumps(manifest).encode(), "application/json")
     from app import search
     search.queue_indexnow(s, ctx, manifest["generated_at"])    # search engines hear what changed

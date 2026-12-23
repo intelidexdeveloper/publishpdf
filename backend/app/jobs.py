@@ -90,6 +90,9 @@ _CLAIM = text("""
     WHERE id = (
         SELECT id FROM jobs
         WHERE status = 'queued' AND run_after <= now()
+          -- (a slot carrying on with the version whose step it just finished: run_next_step)
+          AND (CAST(:only AS uuid) IS NULL OR (version_id = CAST(:only AS uuid)
+               AND kind IN ('pipeline.extract', 'pipeline.render', 'pipeline.validate')))
           -- one building step of a version at a time: its builds write the same files, so two
           -- workers building it at once could leave the older design (or a mix) on the page. (The
           -- page pictures and the AI check write none of them, and hold nothing up.)
@@ -98,11 +101,14 @@ _CLAIM = text("""
             SELECT 1 FROM jobs busy WHERE busy.version_id = jobs.version_id AND busy.status = 'running'
               AND busy.kind IN ('pipeline.extract', 'pipeline.render', 'pipeline.validate')
               AND busy.tenant_id = jobs.tenant_id))
-        ORDER BY run_after
+        -- the review screen's page pictures give way to work a person is waiting for (they are
+        -- drawn on demand until stored), but never for more than 2 minutes
+        ORDER BY run_after + CASE WHEN kind = 'pipeline.page_images' THEN interval '2 minutes'
+                                  ELSE interval '0' END
         FOR UPDATE SKIP LOCKED
         LIMIT 1
     )
-    RETURNING id, tenant_id, kind, payload, attempts, max_attempts
+    RETURNING id, tenant_id, kind, payload, attempts, max_attempts, version_id
 """)
 
 # A job whose worker died goes back to the queue — unless it has used all its attempts
@@ -130,21 +136,43 @@ _RECOVER_STALE = text("""
 
 
 _LAST_KIND: list[str] = [""]
+_LAST_VERSION: list[uuid.UUID | None] = [None]
+
+# A slot whose process has grown past this starts afresh before the next step (see work_forever).
+CARRY_ON_MAX_MB = 600
 
 
-def run_one(worker_id: str) -> bool:
-    """Claim and run a single job. Returns False when the queue is empty."""
+def _peak_mb() -> float:
+    import resource
+    import sys
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak / (1024 * 1024 if sys.platform == "darwin" else 1024)     # bytes on macOS, KB on Linux
+
+
+def run_next_steps(worker_id: str) -> int:
+    """After a step of a version: its following steps, in this same slot, so a report never waits
+    between steps for a slot to notice it. Stops when none is queued, or when this process has
+    grown large (a long report): a fresh slot then takes the rest, as before."""
+    n = 0
+    while _LAST_VERSION[0] is not None and _peak_mb() < CARRY_ON_MAX_MB and run_one(worker_id, only=_LAST_VERSION[0]):
+        n += 1
+    return n
+
+
+def run_one(worker_id: str, *, only: uuid.UUID | None = None) -> bool:
+    """Claim and run a single job (`only`: a building step of this version). Returns False when
+    there is none."""
     with db.session(system_context()) as s:
         # (one worker claims at a time, for this short transaction: two claiming in the same moment
         # wouldn't see each other's job and could still take two steps of one version)
         s.execute(text("SELECT pg_advisory_xact_lock(hashtext('jobs.claim'))"))
         s.execute(_RECOVER_STALE, {"secs": STALE_LOCK.total_seconds(), "plain": _STOPPED})
-        row = s.execute(_CLAIM, {"worker": worker_id}).mappings().first()
+        row = s.execute(_CLAIM, {"worker": worker_id, "only": only}).mappings().first()
     if row is None:
         return False
 
     job_id: uuid.UUID = row["id"]
-    _LAST_KIND[0] = row["kind"]
+    _LAST_KIND[0], _LAST_VERSION[0] = row["kind"], row["version_id"]
     _CURRENT.update(id=job_id, since=time.monotonic(), worker=worker_id)
     try:
         return _run_claimed(row, job_id)
@@ -348,6 +376,7 @@ def work_forever(worker_id: str | None = None, *, recycle: bool = False) -> None
         if not run_one(worker_id):
             time.sleep(poll)
         elif recycle and _LAST_KIND[0].startswith("pipeline."):
+            run_next_steps(worker_id)
             log.info("worker %s recycling after %s", worker_id, _LAST_KIND[0])
             from app import emailer
             emailer.flush()       # (the job's "ready" or "failed" email is sent before this process ends)
@@ -434,7 +463,7 @@ def supervise(concurrency: int) -> None:  # pragma: no cover - process entrypoin
     slots = [start() for _ in range(max(1, concurrency))]
     log.info("supervising %s worker slots", len(slots))
     while True:
-        time.sleep(2)
+        time.sleep(0.5)
         for i, p in enumerate(slots):
             if not p.is_alive() and p.exitcode == 0:     # recycled after a report job
                 slots[i] = start()

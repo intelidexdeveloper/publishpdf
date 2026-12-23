@@ -11,7 +11,9 @@ from datetime import date
 
 from markupsafe import Markup
 
-DESIGN = 2                  # bump when these pages change: live sites are rebuilt once (domain_jobs.refresh_sites)
+from app.render import social
+
+DESIGN = 3                  # bump when these pages change: live sites are rebuilt once (domain_jobs.refresh_sites)
 HOME_EARLIER = 9            # earlier reports on the home page; every report is on /archive/
 HOME_CHAPTERS = 6           # of the newest report's own pages, listed under it
 TITLE_MAX, DESCRIPTION_MAX = 65, 155
@@ -92,7 +94,7 @@ def _day(iso: str | None) -> str:
 
 
 def _cut(text: str, n: int) -> str:
-    return text if len(text) <= n else text[: n - 1].rsplit(" ", 1)[0].rstrip(" ,;:·") + "…"
+    return social.fit(text, n)
 
 
 def kind_word(reports: list[dict]) -> str:

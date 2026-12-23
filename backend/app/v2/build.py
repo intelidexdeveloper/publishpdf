@@ -1222,11 +1222,12 @@ def figure_tiebreak(pdf_bytes: bytes, stats: dict, *, provider: lb.Provider | No
 
 def validate_v2(schema: dict, pdf_bytes: bytes, artifact: dict, files: dict[str, bytes] | None, *,
                 threshold: float, progress=None, reextract: bool = True, tiebreak=True,
-                edition: str = "web") -> tuple[list, dict]:
+                edition: str = "web", known_reads: dict[str, list[str]] | None = None) -> tuple[list, dict]:
     """(issues, summary) as validation.run_all gives them, for a v2 document drawn as `edition`
     (app.editions). `tiebreak`: True
     for the re-read's tie-break from the server's settings (figure_tiebreak), a function to use
-    one, or None for none; what it asked and cost is in summary["reread_tiebreak"]."""
+    one, or None for none; what it asked and cost is in summary["reread_tiebreak"].
+    `known_reads`: as validation.run_all's."""
     from app import validation
     from app.v2.verify import v1_view
     view = v1_view(schema, {})            # the text-layer figures, as today's checks read a document
@@ -1235,7 +1236,8 @@ def validate_v2(schema: dict, pdf_bytes: bytes, artifact: dict, files: dict[str,
         tiebreak = figure_tiebreak(pdf_bytes, tie_stats)
     with words_once():                    # (the source trace and completeness read the same words)
         issues, summary = validation.run_all(view, pdf_bytes, artifact, None, threshold=threshold,
-                                             reextract=reextract, progress=progress, tiebreak=tiebreak)
+                                             reextract=reextract, progress=progress, tiebreak=tiebreak,
+                                             known_reads=known_reads)
     if tie_stats:
         summary["reread_tiebreak"] = tie_stats
     page: list = []
@@ -1272,6 +1274,48 @@ def validate_v2(schema: dict, pdf_bytes: bytes, artifact: dict, files: dict[str,
     cons["1"] = cons.get("1", 0) + len(twice)
     summary["consensus"] = cons
     summary["second_read"] = {"picture_values": len(pics), "confirmed": len(twice)}
+    return issues, summary
+
+
+def page_checks_v2(schema: dict, pdf_bytes: bytes, artifact: dict, files: dict[str, bytes], *,
+                   edition: str = "web", kept: list, prior: dict, progress=None) -> tuple[list, dict]:
+    """After a change to the design alone (as validation.run_page_checks, for a v2 document): the
+    checks that read the web page run on the new one; the findings of the checks that read only the
+    PDF and the figures stand (`kept`, with their run's summary, `prior`)."""
+    import pymupdf
+
+    from app import validation
+    from app.v2.verify import v1_view
+    view = v1_view(schema, {})
+    shown = {**view, "metadata": schema["metadata"], "figures": schema["figures"]}
+    if progress:
+        progress("Web page check", 1)
+    visible, machine = web_page_check(shown, files)
+    if progress:
+        progress("Completeness", 2)
+    if edition == "exact":
+        from app.render import site_exact
+        once = page_text_check(schema, files, page_files=site_exact.page_files(schema, files))
+    else:
+        once = page_text_check(schema, files)
+    doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    try:
+        with words_once():
+            whole = validation.check_completeness(view, doc, artifact, None)
+    finally:
+        doc.close()
+    whole += [i for i in review_items(schema, artifact) if i.check in validation.PAGE_CHECKS]
+    fresh = visible + machine + once + validation.check_text_on_site(view, pdf_bytes, files) + whole
+    issues = [i for i in kept if i.check not in validation.PAGE_CHECKS] + fresh
+    now = {a["key"]: a for a in validation._agent_summary(
+        shown, fresh, {}, {}, validation._page_counts(artifact, files), ran={"rendered_page": True})}
+    summary = {**validation.summarize(schema, issues), "consensus": prior["consensus"],
+               "unconfirmed_fids": prior["unconfirmed_fids"],
+               "agents": [now[a["key"]] if a["key"] in validation.PAGE_CHECKS and a["key"] in now else a
+                          for a in prior["agents"]],
+               "web_page": {"visible": len(visible), "machine_readable": len(machine), "lost_or_doubled": len(once)}}
+    if "second_read" in prior:
+        summary["second_read"] = prior["second_read"]
     return issues, summary
 
 

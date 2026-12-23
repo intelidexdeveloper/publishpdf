@@ -59,6 +59,7 @@ from app.reports import (
     pdf_design_proposal,
     figure_states,
     open_blocking,
+    same_figures_as_live,
     preview_archive,
     publish,
     report_slugs,
@@ -682,6 +683,8 @@ def get_version(report_id: uuid.UUID, version_id: uuid.UUID, ctx: Context = Depe
         out = version_json(v, live_id=r.live_version_id)
         out["jobs"] = [job_json(j, include_internal=False) for j in jobs]
         out["open_blocking"] = open_blocking(s, v.id)
+        # Only the design differs from the live page: published without going over the figures again.
+        out["same_figures_as_live"] = same_figures_as_live(v, r.live_version_id)
         # The design the page is in against the one saved, and where each wizard step really is
         # (a design build never makes "Extract & verify" look unfinished).
         out["design"] = design_state(settings_for(s, ctx), r, v, jobs)
@@ -763,8 +766,11 @@ def _queue_for(version_jobs: list[Job]) -> dict | None:
     running at all, so the progress screen never says "Reading the PDF" while nothing is."""
     from app import jobs as jobq
 
-    waiting = next((j for j in reversed(version_jobs) if j.status == "queued"), None)
-    if waiting is None:
+    # (only the steps that build and check the page: the page pictures and the AI check are queued
+    # beside them, and one of those waiting says nothing about the build)
+    steps = [j for j in version_jobs if j.kind in _RUN_STAGES]
+    waiting = next((j for j in reversed(steps) if j.status == "queued"), None)
+    if waiting is None or any(j.status == "running" for j in steps):
         return None
     try:
         health = jobq.queue_health(waiting_since=waiting.run_after)
@@ -1397,6 +1403,7 @@ parent.postMessage({ppdf:'edition',menu:menu,parts:P.map(num)},'*')}tick()});
 addEventListener('message',function(m){var d=m.data||{};if(d.ppdf==='goto'){var e=document.querySelector('[data-section="'+d.id+'"]');if(e)e.scrollIntoView()}
 if(d.ppdf==='gotoPage'){var t=P.filter(function(e){return num(e)>=d.page})[0]||P[P.length-1];if(t)t.scrollIntoView()}});
 document.addEventListener('click',function(ev){var a=ev.target.closest('[data-fig]');if(a)parent.postMessage({ppdf:'figure',id:a.getAttribute('data-fig')},'*')});
+if(parent!==window){var c=document.createElement('style');c.textContent='[data-fig]{cursor:pointer}[data-fig]:hover{outline:2px solid #3B82F6;outline-offset:1px}';document.head.appendChild(c)}
 })();</script>"""
 
 

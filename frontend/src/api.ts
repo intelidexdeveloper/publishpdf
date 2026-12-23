@@ -130,6 +130,8 @@ export interface Version {
 export interface VersionDetail extends Version {
   jobs: Job[];
   open_blocking: number;
+  /** Only the design differs from the live page: it can be published without going over the figures again. */
+  same_figures_as_live?: boolean;
   /** Step 1's numbers, all worked out from the items open now (absent on an older API, null
    *  before the first check): one status per figure, so passed + need_attention + notes =
    *  figures; the items that aren't about one figure; to_decide, what is left to decide
@@ -138,6 +140,9 @@ export interface VersionDetail extends Version {
   headline?: { figures: number; passed: number; need_attention: number; notes: number;
                other_need_attention: number; other_notes: number; to_decide: number;
                not_confirmed: number | null } | null;
+  /** Where each wizard step really is (absent on an older API): building a copy of a live page, or
+   *  a new design, leaves Step 1 "done" while the version itself is "processing". */
+  steps?: { verify: "running" | "done" | "blocked" | "failed"; design: string; review: string };
   page_count: number | null;
   pages: { page: number; width: number; height: number; method: "text_layer" | "ocr"; method_reason?: string }[];
   sections: { id: string; slug: string; type: string; heading_text: string; page: number | null }[];
@@ -274,6 +279,11 @@ export interface Issue {
 
 /** How many decisions are left before publishing: one per flagged figure, however many checks
  *  flagged it, plus one per other blocking item. */
+/** Step 1's work is under way: the PDF is being read or its figures checked again. (A page being
+ *  built from figures already checked is "processing" too, but Step 1 stays done.) */
+export const verifying = (v: Pick<VersionDetail, "status" | "steps">) =>
+  v.status === "processing" && (v.steps?.verify ?? "running") === "running";
+
 export const toDecide = (v: Pick<VersionDetail, "headline" | "open_blocking">) => v.headline?.to_decide ?? v.open_blocking;
 
 export const CHECK_LABEL: Record<string, string> = {
