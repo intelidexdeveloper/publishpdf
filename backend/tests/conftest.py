@@ -36,6 +36,8 @@ os.environ.update({
     "INTERNAL_API_TOKEN": "test-internal-token", "ANTHROPIC_API_KEY": "", "COOKIE_SECURE": "false",
     "MAX_UPLOAD_MB": "100", "MFA_REQUIRED_FOR_ADMINS": "true", "ALLOW_SELF_SIGNUP": "true", "MAX_PAGES": "600", "OCR_CONFIDENCE_THRESHOLD": "0.95",
     "PLAN_PRICE_INR_STARTER": "", "PLAN_PRICE_INR_PRO": "",
+    "VIEW_LOG_SECONDS": "0",
+    "CLOUDFLARE_API_TOKEN": "", "CLOUDFLARE_ZONE_ID": "", "STANDBY_WORKER_INSTANCE_ID": "",
     "PLAN_VIEWS_FREE": "", "PLAN_VIEWS_STARTER": "", "PLAN_VIEWS_PRO": "",
     # The free trial (app.trial) is off for the suite; tests/test_trial.py turns it on.
     "TRIAL_ENABLED": "false",

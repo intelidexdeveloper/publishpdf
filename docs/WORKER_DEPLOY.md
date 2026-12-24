@@ -51,7 +51,7 @@ Recommended:
 | `GEMINI_API_KEY` | same as Vercel (AI double-check; `AQ.` Vertex keys are detected) |
 | `EMAIL_BACKEND`, `EMAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | same as Vercel (invite and notification emails sent by jobs) |
 | `KEEP_WARM_URL` | `https://publishpdf.vercel.app/healthz` (keeps the API warm: faster sign-in) |
-| `JOB_CONCURRENCY` | `3` (reports processed at once; lower to `2` on a 1 GB instance) |
+| `JOB_CONCURRENCY` | leave unset: one report at a time per 2 GB of memory, at most 3 |
 
 ## Check it's running
 

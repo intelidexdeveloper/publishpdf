@@ -19,7 +19,7 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("create-platform-admin", help="create or promote a platform admin")
     p.add_argument("email")
     w = sub.add_parser("worker", help="run background job workers")
-    w.add_argument("--concurrency", type=int, default=None, help="jobs at once (default JOB_CONCURRENCY)")
+    w.add_argument("--concurrency", type=int, default=None, help="jobs at once (default JOB_CONCURRENCY, else by memory)")
     sub.add_parser("gen-secret", help="print a new APP_SECRET_KEY")
     d = sub.add_parser("seed-demo", help="development: demo workspace with the synthetic sample reports")
     d.add_argument("--admin", default="admin@example.com")
@@ -78,7 +78,6 @@ def main(argv: list[str] | None = None) -> int:
 
         logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
         from app import jobs
-        from app.config import get_settings
 
         refusal = worker_refusal()
         if refusal:
@@ -96,7 +95,9 @@ def main(argv: list[str] | None = None) -> int:
             except Exception:  # noqa: BLE001 - never stops the worker
                 logging.getLogger("app.cli").exception("older reports' designs weren't set")
         threading.Thread(target=older_designs, name="older-report-designs", daemon=True).start()
-        jobs.supervise(args.concurrency or get_settings().job_concurrency)
+        from app import runtime, standby
+        standby.watch()
+        jobs.supervise(args.concurrency or runtime.job_slots())
         return 0
 
     if args.cmd == "gen-secret":

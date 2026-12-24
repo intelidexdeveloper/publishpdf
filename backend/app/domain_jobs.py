@@ -10,7 +10,7 @@ from typing import Any
 from sqlalchemy import select
 
 from app.config import get_settings
-from app import audit, db, domains, emailer, jobs
+from app import audit, cloudflare, db, domains, emailer, jobs
 from app.models import Domain, Membership, Report, Tenant, User
 from app.render import site_index
 from app.reports import rebuild_site
@@ -37,6 +37,9 @@ def run_check(ctx: Context, domain_id: uuid.UUID, *, actor: uuid.UUID | None = N
         hostname, token, before, checked = d.hostname, d.verify_token, d.status, d.last_checked_at
     view = RESOLVER(hostname)
     res = domains.evaluate(hostname, token, before, view, TLS_PROBE, now=now)
+    # Its records are right: Cloudflare, when it's in front, needs to know the name to serve it.
+    if cloudflare.enabled() and (res.status != "failed" or res.failure_code == "cert_failed"):
+        cloudflare.ensure(hostname)
     with db.session(ctx) as s:
         d = s.scalar(select(Domain).where(Domain.id == domain_id).with_for_update())
         if d is None:
@@ -109,6 +112,16 @@ def domain_check_job(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
     except DomainUnavailable:
         return {"status": "removed", "reason": None}
     return {"status": d.status, "reason": d.failure_reason}
+
+
+@jobs.handler("domain.forget")
+def domain_forget_job(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
+    """Take a removed domain off Cloudflare, unless a workspace has connected it again since."""
+    host = payload["hostname"]
+    with db.session(system_context()) as s:
+        if s.scalar(select(Domain.id).where(Domain.hostname == host, Domain.status != "removed")):
+            return {"forgotten": False}
+    return {"forgotten": cloudflare.enabled() and cloudflare.forget(host)}
 
 
 @jobs.periodic(60)

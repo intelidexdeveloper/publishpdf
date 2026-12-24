@@ -182,6 +182,9 @@ class Settings(BaseSettings):
     tls_mode: str = Field(default="caddy", alias="TLS_MODE")
     edge_probe_address: str | None = Field(default=None, alias="EDGE_PROBE_ADDRESS")   # host:port of the edge
     acme_ca_domains: str = Field(default="letsencrypt.org,pki.goog,sectigo.com", alias="ACME_CA_DOMAINS")
+    # Customers' domains behind Cloudflare (app.cloudflare): both set = on, else Caddy serves them.
+    cloudflare_api_token: str | None = Field(default=None, alias="CLOUDFLARE_API_TOKEN")
+    cloudflare_zone_id: str | None = Field(default=None, alias="CLOUDFLARE_ZONE_ID")
     internal_api_token: str | None = Field(default=None, alias="INTERNAL_API_TOKEN")    # for the TLS ask hook
     # The API's /healthz URL: the worker requests it every few minutes so a serverless API
     # stays warm (a cold start was ~9 s for the first sign-in). Unset = off.
@@ -317,7 +320,9 @@ class Settings(BaseSettings):
 
     @field_validator("cookie_secure", "mfa_required_for_admins", "allow_self_signup", "s3_path_style",
                      "razorpay_allow_live", "razorpay_reconcile_after_minutes", "trial_enabled", "trial_days",
-                     "trial_daily_pdfs", "trial_pages", "trial_credits", "smtp_port", mode="before")
+                     "trial_daily_pdfs", "trial_pages", "trial_credits", "smtp_port", "view_log_seconds",
+                     "view_keep_days", "public_cache_mb", "job_concurrency", "standby_worker_region",
+                     "standby_start_minutes", "standby_stop_minutes", mode="before", check_fields=False)
     @classmethod
     def _empty_means_default(cls, v: object, info: ValidationInfo) -> object:
         """An empty switch or number (a template's blank line, e.g. `RAZORPAY_ALLOW_LIVE=`) means
@@ -381,15 +386,29 @@ class Settings(BaseSettings):
             return []
         return sorted((int(c), int(r)) for c, _, r in (p.strip().partition(":") for p in self.credit_packs.split(",")))
 
+    # --- Public pages under load ------------------------------------------------
+    # Page views are written together every this many seconds (app.view_log); 0: each one at once.
+    view_log_seconds: float = Field(default=2.0, ge=0, alias="VIEW_LOG_SECONDS")
+    # Page views older than this are deleted (at least 366: Analytics shows a year); 0: never.
+    view_keep_days: int = Field(default=400, ge=0, alias="VIEW_KEEP_DAYS")
+    # Published files kept in the web server's memory (app.file_cache), in MB; 0: none.
+    public_cache_mb: int = Field(default=96, ge=0, alias="PUBLIC_CACHE_MB")
+
     # --- Jobs -----------------------------------------------------------------
     job_max_attempts: int = Field(default=3, alias="JOB_MAX_ATTEMPTS")
     # Several jobs at once, so one long report never holds up a new upload.
-    job_concurrency: int = Field(default=3, alias="JOB_CONCURRENCY")
+    # Unset: as many as the server's memory allows, one per 2 GB, at most 3 (app.runtime.job_slots).
+    job_concurrency: int | None = Field(default=None, ge=1, alias="JOB_CONCURRENCY")
     # /healthz/alert answers 503 once the oldest queued upload has waited this long (0: never).
     alert_queue_wait_minutes: int = Field(default=15, ge=0, alias="ALERT_QUEUE_WAIT_MINUTES")
     # A job running longer than this is stopped and recorded as failed (the worker slot restarts).
     job_timeout_seconds: int = Field(default=1200, alias="JOB_TIMEOUT_SECONDS")
     job_poll_seconds: float = Field(default=1.0, alias="JOB_POLL_SECONDS")
+    # A second worker server, started only while uploads wait (app.standby). Unset: none.
+    standby_worker_instance_id: str | None = Field(default=None, alias="STANDBY_WORKER_INSTANCE_ID")
+    standby_worker_region: str = Field(default="ap-southeast-2", alias="STANDBY_WORKER_REGION")
+    standby_start_minutes: int = Field(default=10, ge=1, alias="STANDBY_START_MINUTES")
+    standby_stop_minutes: int = Field(default=15, ge=1, alias="STANDBY_STOP_MINUTES")
 
     @property
     def is_production(self) -> bool:

@@ -56,13 +56,37 @@ def memory_limit_mb() -> int | None:
     return None if n >= 1 << 60 else n // (1024 * 1024)       # cgroup v1 "unlimited" is huge
 
 
+def memory_mb() -> int | None:
+    """The memory there is for this container: its limit, else the server's."""
+    if (limit := memory_limit_mb()) is not None:
+        return limit
+    for line in (_read("/proc/meminfo") or "").splitlines():
+        if line.startswith("MemTotal:"):
+            return int(line.split()[1]) // 1024
+    return None
+
+
+# A large report needs about this much memory from start to finish.
+MB_PER_JOB = 2000
+MAX_JOBS = 3
+
+
+def job_slots() -> int:
+    """Jobs this worker runs at once: JOB_CONCURRENCY, else one per 2 GB of memory (1 on a 2 GB
+    server, 2 on 4 GB), at most 3."""
+    from app.config import get_settings
+    if (n := get_settings().job_concurrency) is not None:
+        return n
+    mem = memory_mb()
+    return max(1, min(MAX_JOBS, round(mem / MB_PER_JOB))) if mem else MAX_JOBS
+
+
 def process_workers(cap: int = 8) -> int:
     """Processes one job may start: its share of the container's CPUs and memory."""
     override = os.environ.get("PROCESS_WORKERS")
     if override and override.isdigit():
         return max(1, min(cap, int(override)))
-    from app.config import get_settings
-    slots = max(1, get_settings().job_concurrency)
+    slots = job_slots()
     by_cpu = int(cpu_limit() // slots) or 1
     mem = memory_limit_mb()
     by_mem = max(1, mem // (slots * MB_PER_PROCESS)) if mem else by_cpu

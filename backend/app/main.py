@@ -63,6 +63,8 @@ def create_app() -> FastAPI:
     app = FastAPI(title="PublishPDF API", version="0.1.0")
     from starlette.middleware.gzip import GZipMiddleware
     app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)   # report previews are large HTML
+    from app import view_log
+    app.router.on_shutdown.append(view_log.flush)      # (this app serves /sites/... too)
 
     @app.exception_handler(report_routes.FieldError)
     async def field_failure(request: Request, exc: report_routes.FieldError):

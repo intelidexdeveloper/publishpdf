@@ -3,6 +3,12 @@
   "redirects": [
     { "source": "/", "destination": "/en-us/", "permanent": true }
   ],
+  "headers": [
+    {
+      "source": "/sites/:path*",
+      "headers": [{ "key": "x-vercel-enable-rewrite-caching", "value": "1" }]
+    }
+  ],
   "rewrites": [
     { "source": "/en-us/", "destination": "/en-us/index.html" },
     { "source": "/en-us", "destination": "/en-us/index.html" },

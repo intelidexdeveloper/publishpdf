@@ -17,7 +17,7 @@ from starlette.concurrency import run_in_threadpool
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
-from app import audit, db, domain_jobs, domains, ga_check, plans, storage
+from app import audit, cloudflare, db, domain_jobs, domains, ga_check, jobs, plans, storage
 from app.api.deps import require
 from app.config import get_settings as get_platform_settings
 from app.models import Domain, EdgeHit, Report, ReportVersion, Tenant
@@ -908,6 +908,9 @@ def remove_domain(ctx: Context = Depends(require("domain.manage"))) -> None:
         if d is None:
             raise HTTPException(404, "No domain connected.")
         was_live = d.status == "live"
+        if cloudflare.enabled():
+            jobs.enqueue(s, ctx, "domain.forget", {"hostname": d.hostname},
+                         idempotency_key=f"domain.forget:{d.id}")
         # free the hostname for reuse; keep the row for history
         d.hostname = f"{d.hostname}.removed-{d.id.hex[:8]}"
         d.status = "removed"

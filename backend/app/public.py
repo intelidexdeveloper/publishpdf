@@ -30,9 +30,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from sqlalchemy import select
 
-from app import db, search, storage
+from app import db, file_cache, search, storage, view_log
 from app.config import get_settings
-from app.models import Domain, EdgeHit, Tenant, TenantSettings
+from app.models import Domain, Tenant, TenantSettings
 from app.render import public_urls, social
 from app.render.site import robots_txt
 from app.reports import SITE_MANIFEST
@@ -43,6 +43,7 @@ log = logging.getLogger(__name__)
 app = FastAPI(title="PublishPDF public sites", docs_url=None, redoc_url=None, openapi_url=None)
 # A 400-page report is ~7 MB of HTML and ~1 MB compressed: always compress text responses.
 app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
+app.router.on_shutdown.append(view_log.flush)          # (views still in memory are written first)
 
 
 @dataclass
@@ -113,6 +114,7 @@ def load_manifest(site: Site) -> dict | None:
 def clear_caches() -> None:
     _HOST_CACHE.clear()
     _MANIFEST_CACHE.clear()
+    file_cache.clear()
     _LAST_REPAIR.clear()
 
 
@@ -267,11 +269,15 @@ def is_asset(path: str) -> bool:
 
 
 def client_address(request: Request | None) -> str:
-    """The visitor's IP address: the first address of X-Forwarded-For (set by the edge in front of
-    the site, Caddy or Vercel) when there is one, else the connection's. Only used to tell visitors
-    apart (visitor_id), never stored."""
+    """The visitor's IP address, as the network in front says (Cloudflare or Vercel, each in a header
+    of its own: Caddy, behind them, puts THEIR address in X-Forwarded-For), else the first address of
+    X-Forwarded-For, else the connection's. Only used to tell visitors apart (visitor_id), never stored
+    and never trusted for anything else."""
     if request is None:
         return ""
+    for name in ("cf-connecting-ip", "x-vercel-forwarded-for"):
+        if said := request.headers.get(name, "").split(",")[0].strip():
+            return said
     forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
     return forwarded or (request.client.host if request.client else "")
 
@@ -291,11 +297,48 @@ def _log_hit(site: Site, host: str, path: str, report_id: str | None, status: in
         return
     try:
         visitor = visitor_id(site.tenant_id, client_address(request), ua) if request is not None else None
-        with db.session(worker_context(site.tenant_id)) as s:  # type: ignore[arg-type]
-            s.add(EdgeHit(tenant_id=site.tenant_id, host=host[:253], path=path[:500], report_id=report_id,
-                          status=status, agent_class=classify_agent(ua)[:60], visitor=visitor))
+        view_log.add(tenant_id=site.tenant_id, host=host[:253], path=path[:500], report_id=report_id,
+                     status=status, agent_class=classify_agent(ua)[:60], visitor=visitor)
     except Exception:  # noqa: BLE001 - logging must never break serving
         log.exception("edge hit logging failed")
+
+
+# ------------------------------------------------------------------ files a CDN and browsers keep
+
+# A report keeps its addresses when it's published again, so a kept picture could show the old design
+# on the new page. The page therefore asks for its files with its version's code (?v=...): a new
+# version is a new address, shown at once, and the old one can be kept for good.
+_FILE_REF = re.compile(r"""((?:\b(?:src|href|poster)=["'])|url\(["']?)([^"'()\s?#<>]+\.(?:""" + "|".join(ASSET_EXTENSIONS)
+                       + r"""))(?=["')])""", re.I)
+KEEP_VERSIONED = "public, max-age=31536000, immutable"
+CDN_VERSIONED = "public, max-age=3600"            # (a page taken down leaves the CDN within the hour)
+
+
+def version_code(entry: dict) -> str | None:
+    """The code of the published version a file belongs to; None for a file that isn't a version's own."""
+    if not entry.get("version_id") or not str(entry.get("key", "")).startswith("versions/"):
+        return None
+    return hashlib.sha256(str(entry["version_id"]).encode()).hexdigest()[:10]
+
+
+def with_version(page: str, code: str, origin: str) -> str:
+    """The page with its own files (pictures, fonts, styles) asked for by version."""
+    def ref(m: re.Match) -> str:
+        url = m[2]
+        if url.startswith("data:") or ("//" in url and not url.startswith(origin + "/")):
+            return m[0]
+        return f"{m[1]}{url}?v={code}"
+    return _FILE_REF.sub(ref, page)
+
+
+def _answer(request: Request, data: bytes, ctype: str, headers: dict) -> Response:
+    """The file, or "not changed" (304, no body) to a browser that has this very one."""
+    tag = f'W/"{hashlib.sha256(data).hexdigest()[:24]}"'
+    headers["ETag"] = tag
+    asked = [t.strip() for t in request.headers.get("if-none-match", "").split(",")]
+    if tag in asked or tag[2:] in asked:
+        return Response(status_code=304, headers=headers)
+    return Response(data, media_type=ctype, headers=headers)
 
 
 # ------------------------------------------------------------------ routes
@@ -387,8 +430,10 @@ def _serve(site: Site, host: str, req_path: str, request: Request, mount: str = 
     # styles, scripts: most of a page's requests) for a few minutes, so a burst of visitors (an ad,
     # a share) doesn't fetch each of them from this server. The page itself is not kept there:
     # every view must reach this server to be counted (_log_hit). Browsers follow Cache-Control.
-    if is_asset(req_path) and not site.preview:
-        headers["CDN-Cache-Control"] = "public, max-age=300, stale-while-revalidate=600"
+    # On the platform's own addresses a file is kept for a minute, or, asked for by version, for good.
+    if is_asset(req_path):
+        headers["CDN-Cache-Control"] = ("public, max-age=60" if site.preview
+                                        else "public, max-age=300, stale-while-revalidate=600")
     if hidden:
         headers["X-Robots-Tag"] = "noindex, nofollow"
     if ".." in req_path.split("/") or "\\" in req_path:
@@ -482,17 +527,25 @@ def _serve(site: Site, host: str, req_path: str, request: Request, mount: str = 
             return RedirectResponse(url, status_code=302, headers={**headers, "Cache-Control": "no-store",
                                                                    "CDN-Cache-Control": "no-store"})
     try:
-        data = storage.get(ctx, entry["key"])
+        data = file_cache.get(ctx, entry["key"])
     except StorageError:
         return _not_found(headers, "That page is temporarily unavailable.", mount)
     key = entry["key"]
     ctype = entry.get("content_type") or _ctype(key)
     _log_hit(site, host, req_path, entry.get("report_id"), 200, ua, request)
+    code = version_code(entry)
+    if is_asset(req_path) and code and (asked := request.query_params.get("v")) is not None:
+        if asked == code:
+            headers["Cache-Control"], headers["CDN-Cache-Control"] = KEEP_VERSIONED, CDN_VERSIONED
+        else:                # an older page's file, or a publish under way: not kept under this address
+            headers["Cache-Control"], headers["CDN-Cache-Control"] = "no-cache", "no-store"
     if ctype.startswith(("text/", "application/json", "application/xml")):
         text = data.decode("utf-8")
         text = (public_urls.sitemap(text, site.origin) if req_path == "/sitemap.xml"
                 else public_urls.site_text(text, site.origin, manifest, workspace_path=None if is_report else target))
         if ctype.startswith("text/html"):
+            if code:
+                text = with_version(text, code, site.origin)
             text = public_urls.html_language(social.descriptions(text))
             if is_report and (pic := _share_picture(manifest, target)):
                 text = social.picture(text, site.origin + public_urls.report_path(pic[0]), size=pic[1])
@@ -512,10 +565,10 @@ def _serve(site: Site, host: str, req_path: str, request: Request, mount: str = 
             # The Markdown copy is for AI tools; search engines are pointed at its web page.
             headers["Content-Language"] = "en-US"
             headers["Link"] = f'<{site.origin}{public_urls.report_path(target[: -len("report.md")])}>; rel="canonical"'
-        return Response(text, media_type=ctype, headers=headers)
+        return _answer(request, text.encode("utf-8"), ctype, headers)
     if ctype == "application/pdf":
         headers["Content-Disposition"] = "inline"
-    return Response(data, media_type=ctype, headers=headers)
+    return _answer(request, data, ctype, headers)
 
 
 def _share_picture(manifest: dict, page: str) -> tuple[str, tuple[int, int] | None] | None:
@@ -557,4 +610,5 @@ def _not_found(headers: dict, msg: str, mount: str = "") -> Response:
                     f"<link rel=\"stylesheet\" href=\"{_NOT_FOUND_FONTS}\"><style>{_NOT_FOUND_CSS}</style>"
                     f"<body><main class=\"card\"><h1>Not found</h1><p>{msg}</p><a class=\"home\" href=\"{mount}/\">Go to the home page</a>"
                     f"<p class=\"host\">{mark}Hosted on PublishPDF</p></main></body></html>",
-                    status_code=404, media_type="text/html", headers=headers)
+                    status_code=404, media_type="text/html",
+                    headers={**headers, "CDN-Cache-Control": "no-store"})        # (it may be published any moment)

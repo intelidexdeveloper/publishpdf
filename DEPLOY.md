@@ -137,9 +137,13 @@ the only CSRF exemption is the signed Razorpay webhook.
 |---|---|---|
 | `payments.reconcile_due` (ask Razorpay about unsettled orders) | 5 min | returns "payments aren't set up", calls nothing |
 | `payments.flush_rejections_due` (one audit row per refused-webhook reason per 10 min) | 5 min | nothing to flush |
+| `view_log.clean_up` (delete page views older than `VIEW_KEEP_DAYS`, 400) | 1 hour | (no key needed) |
 
 Both need migrations 0014/0015: start the worker only after `migrate`. One-off:
 `python -m app.cli reconcile-payments [--minutes N]`.
+
+Traffic spikes, the worker on its own server, a second worker on demand and Cloudflare for customers'
+domains: `docs/scaling-setup.md`.
 
 ## 5. Platform admins inside a workspace (fixed in this release)
 

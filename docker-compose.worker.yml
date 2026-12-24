@@ -1,0 +1,10 @@
+# A server that only runs the worker (docs/scaling-setup.md). Same code and the same
+# backend/.env.prod as the API server. It needs no open port and no address of its own.
+#   docker compose -f docker-compose.worker.yml up -d --build
+services:
+  worker:
+    build: ./backend
+    env_file: backend/.env.prod
+    command: python -m app.cli worker     # (migrations are run on the API server, before this)
+    restart: always
+    stop_grace_period: 60s
