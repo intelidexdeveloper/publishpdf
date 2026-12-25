@@ -176,8 +176,10 @@ A confirmation resolves a figure's issues only while its raw value equals the co
   `pending → (verified) → ssl_issuing → live`, `failed` with a specific reason
   (CNAME missing / elsewhere / proxied, TXT missing / mismatch, CAA blocks, cert failed / expiring).
 - `app/domain_jobs.py`: checks on demand ("Check now") and on a schedule (every minute for the first
-  hour, then 10 min; live domains every 30 min). Live → failed alerts client admins and platform
-  admins (at most every 6 h) and rebuilds the site.
+  hour, then 10 min; live domains every 30 min). A live domain whose DNS check fails stays live and is
+  re-checked every 5 min; it becomes failed only after 30 min with no good check
+  (`domains.CONFIRM_FAILURE`). Live → failed alerts client admins and platform admins (at most every
+  6 h) and rebuilds the site.
 - `infra/caddy/Caddyfile`: on-demand TLS; Caddy's `ask` hook (`/internal/tls-ask`) only approves
   hostnames the platform serves, so nobody can make us request certificates for arbitrary names.
   Preview hosts need a wildcard certificate (DNS-01) in production.

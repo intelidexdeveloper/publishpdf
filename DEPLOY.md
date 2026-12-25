@@ -80,6 +80,9 @@ PDFs uploaded earlier in the month aren't counted. Workspaces holding bought cre
 pages (an `opening` row). To see who that is:
 `SELECT t.slug, l.added FROM page_ledger l JOIN tenants t ON t.id = l.tenant_id WHERE l.kind = 'opening';`
 
+**0025 (DNS failures are confirmed)** adds the nullable `domains.failing_since`. Migrate before the new
+API and worker start: both read the column. The old code keeps working on the migrated database.
+
 **Downgrade** (`alembic downgrade <rev>`, owner role): 0017 gives renamed workspaces their old slug
 back; 0016 drops the report slugs and item numbers; 0013 deletes credit-pack, refunded and void
 payments (it runs in the system context: before that fix, payments' row-level security hid the rows

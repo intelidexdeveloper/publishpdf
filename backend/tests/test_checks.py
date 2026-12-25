@@ -426,6 +426,65 @@ def test_temporary_record_lookup_failure_retries_without_withdrawing_a_live_doma
         assert ev(observed, "live").failure_code == "txt_missing"
 
 
+def _failing_for(t, host, how_long):
+    from app.models import Domain
+    from app.tenancy import worker_context
+    with db.session(worker_context(t.id)) as s:
+        d = s.scalars(select(Domain).where(Domain.hostname == host)).one()
+        assert d.failing_since is not None
+        d.failing_since = datetime.now(timezone.utc) - how_long
+
+
+def test_a_live_domain_fails_only_when_its_dns_keeps_failing():
+    now = datetime(2026, 12, 24, 9, 0, tzinfo=timezone.utc)
+    minutes = lambda n: now + timedelta(minutes=n)  # noqa: E731
+    bad, good = domains._fail("txt_mismatch", name="n", value="v"), domains.CheckResult("live")
+    res, since = domains.confirm_failure(bad, "live", None, now)
+    assert (res.status, res.failure_code, since) == ("live", "txt_mismatch", now)
+    assert domains.confirm_failure(bad, "live", since, minutes(29))[0].status == "live"
+    assert domains.confirm_failure(bad, "live", since, minutes(30)) == (bad, None)
+    # a good answer clears it; no answer doesn't
+    assert domains.confirm_failure(good, "live", since, minutes(5)) == (good, None)
+    silent = domains.CheckResult("live", "dns_timeout", "x")
+    assert domains.confirm_failure(silent, "live", since, minutes(5)) == (silent, since)
+    # a bad certificate, or a domain that isn't live yet, isn't held back
+    cert = domains._fail("cert_failed", detail="x")
+    assert domains.confirm_failure(cert, "live", None, now) == (cert, None)
+    for status in ("pending", "ssl_issuing", "failed"):
+        assert domains.confirm_failure(bad, status, None, now) == (bad, None)
+    assert domains.check_interval("live", None, now, failing=True) == timedelta(minutes=5)
+    assert domains.check_interval("live", None, now) == timedelta(minutes=30)
+
+
+def test_two_dns_providers_that_disagree_dont_take_a_live_site_down(monkeypatch):
+    """Nameservers of two providers, one with an old TXT value: lookups alternate between them."""
+    from app import domain_jobs, emailer
+    from app.models import Domain
+    from app.tenancy import Role, worker_context
+    from tests.conftest import add_member, make_tenant, make_user
+    t, u = make_tenant(), make_user()
+    add_member(t, u, Role.client_admin)
+    host, ctx = f"reports.{t.slug}.example.com", worker_context(t.id)
+    with db.session(ctx) as s:
+        d = Domain(tenant_id=t.id, hostname=host, verify_token="tok", status="live")
+        s.add(d)
+        s.flush()
+        did = d.id
+    answer = {}
+    monkeypatch.setattr(domain_jobs, "RESOLVER", lambda _h: view(txt=[f"ppdftest-verify={answer['token']}"]))
+    monkeypatch.setattr(domain_jobs, "TLS_PROBE", lambda _h: (True, datetime.now(timezone.utc) + timedelta(days=80), None))
+    before = len(emailer.OUTBOX)
+    for _ in range(3):
+        answer["token"] = "old"
+        d = domain_jobs.run_check(ctx, did)
+        assert (d.status, d.failure_code) == ("live", "txt_mismatch")
+        _failing_for(t, host, timedelta(minutes=25))
+        answer["token"] = "tok"
+        d = domain_jobs.run_check(ctx, did)
+        assert (d.status, d.failure_code, d.failing_since) == ("live", None, None)
+    assert len(emailer.OUTBOX) == before
+
+
 def test_domain_flow_through_api_to_live_https(client, monkeypatch):
     """Subdomain entry -> records -> check (pending) -> fix DNS -> ssl_issuing -> live;
     canonical + sitemap switch to the custom domain and preview 301s to it."""
@@ -486,6 +545,12 @@ def test_domain_flow_through_api_to_live_https(client, monkeypatch):
     from app import emailer
     before = len(emailer.OUTBOX)
     state["view"] = domains.DnsView(None, "nxdomain", [], [])
+    held = client.post(f"/api/tenants/{t.id}/domain/check").json()
+    assert (held["status"], held["failure_code"]) == ("live", "cname_missing") and "still up" in held["failure_reason"]
+    assert len(emailer.OUTBOX) == before
+    clear_caches()
+    assert pub.get(path, headers={"host": host}).status_code == 200
+    _failing_for(t, host, domains.CONFIRM_FAILURE)
     assert client.post(f"/api/tenants/{t.id}/domain/check").json()["status"] == "failed"
     assert any(m.to == u.email and "Action needed" in m.subject for m in emailer.OUTBOX[before:])
 

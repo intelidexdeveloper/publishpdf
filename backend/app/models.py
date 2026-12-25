@@ -287,6 +287,7 @@ class Domain(Base):
     live_at: Mapped[datetime | None] = mapped_column(TZ)
     cert_expires_at: Mapped[datetime | None] = mapped_column(TZ)
     last_alert_at: Mapped[datetime | None] = mapped_column(TZ)
+    failing_since: Mapped[datetime | None] = mapped_column(TZ)      # live, but its DNS checks fail since then
     created_at: Mapped[datetime] = _now()
 
 

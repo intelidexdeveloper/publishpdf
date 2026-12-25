@@ -3,7 +3,7 @@
 State machine
     pending --(CNAME + TXT ok, CAA allows)--> verified --(cert requested)--> ssl_issuing --(valid cert)--> live
        \\______________________________ failed (specific reason) <__________/                          |
-    live --(CNAME removed/changed, cert fails)--> failed  (alert client admins + platform admins)
+    live --(cert fails, or DNS wrong for CONFIRM_FAILURE)--> failed  (alert client admins + platform admins)
 
 The DNS resolver and TLS probe are injectable so the whole flow is testable offline.
 """
@@ -356,8 +356,34 @@ def evaluate(hostname: str, token: str, current_status: str, view: DnsView,
     return _fail("cert_failed", detail=err or "unknown error")
 
 
-def check_interval(status: str, since: datetime | None, now: datetime) -> timedelta:
-    """How often the scheduler re-checks a domain in each state."""
+# DNS answers can differ from one lookup to the next (a stale cache, or a domain whose nameservers
+# belong to two providers), so one bad answer doesn't take a live site down: its checks must keep
+# failing, with no good one in between, for this long.
+CONFIRM_FAILURE = timedelta(minutes=30)
+DNS_FAILURES = frozenset({"cname_missing", "cname_elsewhere", "cname_proxied", "txt_missing", "txt_mismatch",
+                          "caa_blocks"})
+STILL_UP = " Your site is still up. We're checking again to make sure before we change anything."
+
+
+def confirm_failure(res: CheckResult, current_status: str, failing_since: datetime | None,
+                    now: datetime) -> tuple[CheckResult, datetime | None]:
+    """Hold back a live domain's DNS failure until it is confirmed: (the result to store, failing_since)."""
+    if current_status != "live":
+        return res, None
+    if res.failure_code == "dns_timeout":
+        return res, failing_since                         # no answer neither confirms nor clears a failure
+    if res.status != "failed" or res.failure_code not in DNS_FAILURES:
+        return res, None
+    since = failing_since or now
+    if now - since >= CONFIRM_FAILURE:
+        return res, None
+    return CheckResult("live", res.failure_code, (res.failure_reason or "") + STILL_UP), since
+
+
+def check_interval(status: str, since: datetime | None, now: datetime, *, failing: bool = False) -> timedelta:
+    """How often the scheduler re-checks a domain in each state. failing: live, with a DNS failure to confirm."""
+    if status == "live" and failing:
+        return timedelta(minutes=5)
     if status in ("pending", "verified", "ssl_issuing", "failed"):
         young = since is None or now - since < timedelta(hours=1)
         return timedelta(minutes=1 if young else 10)

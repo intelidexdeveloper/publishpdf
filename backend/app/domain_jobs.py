@@ -50,6 +50,7 @@ def run_check(ctx: Context, domain_id: uuid.UUID, *, actor: uuid.UUID | None = N
             return d
         d.last_checked_at = now
         prev = d.status
+        res, d.failing_since = domains.confirm_failure(res, prev, d.failing_since, now)
         if (res.status == "ssl_issuing" and prev == "ssl_issuing" and res.failure_code is None
                 and d.verified_at and now - d.verified_at > SSL_GRACE):
             res = domains.CheckResult("failed", "cert_failed", domains.FAILURES["cert_failed"].format(
@@ -131,7 +132,8 @@ def schedule_due_checks(now: datetime | None = None) -> int:
     with db.session(system_context()) as s:
         rows = s.scalars(select(Domain).where(Domain.status != "removed")).all()
         due = [(d.id, d.tenant_id) for d in rows
-               if d.last_checked_at is None or now - d.last_checked_at >= domains.check_interval(d.status, d.created_at, now)]
+               if d.last_checked_at is None or now - d.last_checked_at >= domains.check_interval(
+                   d.status, d.created_at, now, failing=d.failing_since is not None)]
     n = 0
     bucket = now.strftime("%Y%m%d%H%M")
     for did, tid in due:
