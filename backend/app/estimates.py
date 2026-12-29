@@ -23,6 +23,9 @@ DEFAULTS: dict[str, tuple[float, float]] = {
     "render_exact": (10.0, 0.4),
     "validate": (15.0, 1.5),
 }
+# Reading a page that is only a picture (a scan, a deck exported as images) with OCR first, per page,
+# on the server's CPUs (app.v2.ocr_layer): not in the history above, which is mostly text PDFs.
+OCR_PER_PAGE = 4.0
 HISTORY_DAYS = 30
 MIN_SAMPLES = 3
 STAGES = {"read": ("extract", "render", "validate"), "rebuild": ("render", "validate")}
@@ -63,10 +66,11 @@ def _per_page_history(s, kind: str, start: float = 0.0, *, first: bool = False) 
     return statistics.median(per) if len(per) >= MIN_SAMPLES else None
 
 
-def estimate(s, page_count: int, *, edition: str = "web", what: str = "read") -> dict[str, Any]:
+def estimate(s, page_count: int, *, edition: str = "web", what: str = "read", scanned: int = 0) -> dict[str, Any]:
     """{"seconds", "minutes", "label"}: about how long reading, building and checking a PDF of
-    `page_count` pages takes (`what` "read"), or building and checking it again ("rebuild")."""
-    total = 0.0
+    `page_count` pages takes (`what` "read"), or building and checking it again ("rebuild").
+    `scanned`: its pages read with OCR first."""
+    total = OCR_PER_PAGE * scanned if what == "read" else 0.0
     for stage in STAGES[what]:
         key = "render_exact" if stage == "render" and edition == "exact" else stage
         start, per_page = DEFAULTS[key]
@@ -180,11 +184,13 @@ def _keep(ctx, sha: str, pages: int, value: dict[str, Any]) -> None:
         log.exception("couldn't keep a PDF's estimate")
 
 
-def for_pdf(s, ctx, sha: str, pages: int) -> dict[str, Any]:
-    """{"times": {"web", "exact"}, "credits"} for reading and building this PDF: the same every time."""
+def for_pdf(s, ctx, sha: str, pages: int, scanned: int = 0) -> dict[str, Any]:
+    """{"times": {"web", "exact"}, "credits"} for reading and building this PDF: the same every time.
+    `scanned`: how many of those pages are pictures to read with OCR first."""
     found = _kept(ctx, sha, pages)
     if found is None:
-        found = {"times": {e: estimate(s, pages, edition=e) for e in ("web", "exact")}, "credits": credits(s, pages)}
+        found = {"times": {e: estimate(s, pages, edition=e, scanned=min(scanned, pages)) for e in ("web", "exact")},
+                 "credits": credits(s, pages)}
         _keep(ctx, sha, pages, found)
     return found
 

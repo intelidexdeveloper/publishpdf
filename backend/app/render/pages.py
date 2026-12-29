@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import html
 import io
+import logging
 import re
 import unicodedata
 from dataclasses import dataclass, field
@@ -31,6 +32,8 @@ from PIL import Image, ImageFont
 
 from app.extraction.pdf import (declared_styles, direction_mark, hide_text, lone_glyph_fonts, origin_unseen, symbol_fonts,
                                 unseen_origins, vector_paths)
+
+log = logging.getLogger(__name__)
 
 FONT_DIR = Path(__file__).parent / "assets" / "fonts"
 BG_SCALE = 2.0            # background pixels per PDF point (sharp on high-density screens)
@@ -1251,6 +1254,51 @@ def _workers() -> int:
     return process_workers(cap=8)
 
 
+# A pool that hands back no page for this long has stalled (a helper hung, or was killed for
+# memory without the pool noticing): it is dropped and the rest are drawn in this process. A page
+# takes well under a second to draw, so a minute of nothing is never just a slow page.
+POOL_STALL_SECONDS = 60
+
+
+def _build_in_pool(todo: list[int], args: tuple, workers: int, progress=None) -> list[dict]:
+    """The pages drawn by `workers` helper processes, each reported as it finishes. Returns the
+    pages drawn: all of them, or those finished before the pool failed or stalled (the caller
+    draws the rest itself)."""
+    import multiprocessing as mp
+    from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
+    done: list[dict] = []
+    pool = None
+    try:
+        pool = ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"),
+                                   initializer=_worker_init, initargs=args)
+        pending = {pool.submit(_build_page, n) for n in todo}
+        while pending:
+            finished, pending = wait(pending, timeout=POOL_STALL_SECONDS, return_when=FIRST_COMPLETED)
+            if not finished:
+                log.warning("page drawing pool stalled (%s of %s pages drawn); drawing the rest in-process",
+                            len(done), len(todo))
+                break
+            for f in finished:
+                done.append(f.result())
+                if progress:
+                    progress(len(done), len(todo))
+    except Exception:  # noqa: BLE001 - no pool here (sandbox, serverless), or a helper died
+        log.warning("page drawing pool failed (%s of %s pages drawn); drawing the rest in-process",
+                    len(done), len(todo), exc_info=True)
+    finally:
+        if pool is not None:
+            # never wait on a stuck helper: stop the pool's processes outright
+            procs = list((getattr(pool, "_processes", None) or {}).values())
+            pool.shutdown(wait=False, cancel_futures=True)
+            for p in procs:
+                try:
+                    if p.is_alive():
+                        p.terminate()
+                except Exception:  # noqa: BLE001
+                    pass
+    return done
+
+
 def render_pages(schema: dict, pdf_bytes: bytes, *, page_methods: dict[int, str], progress=None,
                  max_pages: int | None = None, skip_pages: set[int] | None = None, visuals: dict | None = None,
                  pdf_page_sink=None, keep_printed: set[int] | None = None,
@@ -1270,28 +1318,21 @@ def render_pages(schema: dict, pdf_bytes: bytes, *, page_methods: dict[int, str]
         results: list[dict] = []
         workers = _workers() if len(todo) > 8 else 1
         if workers > 1:
-            import multiprocessing as mp
-            from concurrent.futures import ProcessPoolExecutor
-            try:
-                with ProcessPoolExecutor(max_workers=workers, mp_context=mp.get_context("spawn"),
-                                         initializer=_worker_init, initargs=args) as pool:
-                    for k, r in enumerate(pool.map(_build_page, todo, chunksize=4), start=1):
-                        results.append(r)
-                        if progress:
-                            progress(k, len(todo))
-            except Exception:  # noqa: BLE001 - no process pool here (sandbox, serverless): build serially
-                results, workers = [], 1
-        if workers == 1:
+            results = _build_in_pool(todo, args, workers, progress)
+        left = [n for n in todo if n not in {r["n"] for r in results}]
+        if left:
+            # No pool here (sandbox, serverless), or it stalled or died: the rest in this process.
             _worker_init(*args)
             try:
-                for k, n in enumerate(todo, start=1):
+                for n in left:
                     results.append(_build_page(n))
                     if progress:
-                        progress(k, len(todo))
+                        progress(len(results), len(todo))
             finally:
                 _W["doc"].close()
                 _W["artist"].close()
                 _W.clear()
+        results.sort(key=lambda r: r["n"])           # (a pool hands pages back as they finish)
         if pdf_page_sink:
             for r in results:
                 if r.get("pdf_page"):

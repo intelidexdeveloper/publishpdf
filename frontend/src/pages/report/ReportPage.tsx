@@ -185,7 +185,9 @@ export default function ReportPage() {
         })}
       </nav>
       <div className="step-eyebrow">
-        <p className="small muted">{designing ? "Change the colours and fonts of this page. It's rebuilt once, in the design you choose." : STEP[step as Step].help}</p>
+        <p className="small muted">{designing ? "Change the colours and fonts of this page. It's rebuilt once, in the design you choose."
+          : quick && step === "verify" ? "We're building your page from the PDF. When it's ready you'll preview it here, then publish it."
+          : STEP[step as Step].help}</p>
       </div>
 
       {lostTouch(report.error) || lostTouch(version.error) ? (

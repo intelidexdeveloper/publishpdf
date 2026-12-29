@@ -237,6 +237,18 @@ SCANNED_PDF = ("This PDF is a scan: its pages are pictures with no text in them,
                "upload that PDF instead.")
 
 
+def _scanned_pages(data: bytes) -> int:
+    """How many pages are only pictures (read with OCR before anything else), for the estimate."""
+    import pymupdf
+
+    from app.v2.ocr_layer import needs_ocr
+    try:
+        with pymupdf.open(stream=data, filetype="pdf") as doc:
+            return sum(1 for page in doc if needs_ocr(page))
+    except Exception:  # noqa: BLE001 - only an estimate
+        return 0
+
+
 def _refuse_a_scan(data: bytes) -> None:
     """A PDF whose every page is a picture is refused at once (ReportError, field "file"), not
     after the person has filled in its details, picked a look and a design and started the build,
@@ -276,7 +288,7 @@ async def inspect(file: UploadFile | None = File(None), incoming: str | None = F
             from app import estimates
             pages = min(src.page_count or 1, trial_state["pages"]) if trial_state else (src.page_count or 1)
             # and about how many AI credits it will use; the same PDF always gets the same answer
-            est = estimates.for_pdf(s, ctx, src.sha256, pages)
+            est = estimates.for_pdf(s, ctx, src.sha256, pages, scanned=_scanned_pages(data))
             out["estimates"], out["credit_estimate"] = est["times"], est["credits"]
             # the pages it will count (all it has; a trial's first ones), and what the plan has left
             out["pages"] = {"needed": pages, **page_meter.state(s, ctx.require_tenant())}

@@ -158,3 +158,21 @@ def test_a_portfolio_keeps_the_whole_name_on_its_cover():
     q.insert_text((72, 155), "Redesigned sign-up so members book in two taps.", fontsize=11)
     d = detect_metadata(doc.tobytes(), filename="portfolio.pdf")
     assert d["report_type"] == "general" and d["company_name"] == "Maya Rao"
+
+
+def test_a_stalled_drawing_pool_hands_the_rest_to_this_process(monkeypatch):
+    # (a helper that hangs, or is killed for memory, used to freeze a build on "page 1 of 37"
+    # until the job's 20-minute limit stopped it)
+    import pymupdf
+
+    from app.render import pages as P
+    doc = pymupdf.open()
+    for n in range(12):
+        doc.new_page().insert_text((72, 90), f"Slide {n + 1}: our approach to press coverage", fontsize=16)
+    monkeypatch.setenv("PROCESS_WORKERS", "2")
+    monkeypatch.setattr(P, "POOL_STALL_SECONDS", 0.001)
+    seen = []
+    parts, _, _ = P.render_pages({"figures": {}, "headings": {}, "sections": []}, doc.tobytes(), page_methods={},
+                                 progress=lambda a, b: seen.append((a, b)), whole=True)
+    assert [p["n"] for p in parts] == list(range(1, 13))
+    assert seen[-1] == (12, 12)
