@@ -426,6 +426,12 @@ def extract_v2(pdf_bytes: bytes, meta: dict, progress: Callable[[int, int], None
         schema["metadata"].update(docmeta.decide(schema, pdf_bytes, labels, shown))
     except Exception:  # noqa: BLE001 - the report is then named as entered for it
         log.exception("v2: the document's own title and period couldn't be read")
+    # its own contents page as a contents list, not "Title.....8" glued into paragraphs (contents)
+    try:
+        from app.v2.contents import tidy_contents
+        tidy_contents(schema, shown)
+    except Exception:  # noqa: BLE001 - the page is then shown as the labels read it
+        log.exception("v2: the contents page couldn't be rebuilt")
     timing["assemble_seconds"] = round(time.monotonic() - t2, 2)
     t3 = time.monotonic()
     # (today's figure checks run in the validate stage, on the stored document)

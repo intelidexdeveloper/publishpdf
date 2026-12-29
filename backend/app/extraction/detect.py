@@ -1125,34 +1125,8 @@ def detect_metadata(pdf_bytes: bytes, max_pages: int = 6, filename: str | None =
                               r"|\bquarter(?:ly)?\s+results|\b(?:[1-4]Q|Q[1-4])\s?['’]?(?:FY)?\s?'?\d{2,4}\s+(?:financial\s+)?results\b",
                               cover_text, re.I)
     heading = unicodedata.normalize("NFKC", " ".join([title, *furniture]))
-    quarter_label = any(rx.search(heading) for rx in (_PERIOD_TOKEN, _PERIOD_TOKEN_US, _PERIOD_TOKEN_DE, _PERIOD_TOKEN_JA)) \
-        or re.search(r"(?<![\w.])Q[1-4](?![\w])", title)
-    if _ANNUAL.search(flat[0] if flat else ""):
-        kind, conf = "annual_report", "high"
-    elif _ANNUAL.search(text) and not majority:                       # slides quoting "our annual report" aren't one
-        kind, conf = "annual_report", "medium"
-    elif "investor presentation" in low or "earnings presentation" in low:
-        kind, conf = "investor_presentation", "medium"
-    elif re.search(r"\bpresentation\b", " ".join([title, *furniture]), re.I):
-        # the deck calls itself one in its title or on every page: "Earnings Call Presentation",
-        # "Investor and Analyst Presentation", "HDFC Bank Presentation Q2 FY2027"
-        kind, conf = "investor_presentation", "medium"
-    elif named_quarter:
-        # "Quarterly Report on the results for the second quarter", "3Q25 Financial Results"
-        kind, conf = "quarterly_results", "medium"
-    elif re.search(r"\breport\b", title, re.I):                       # a report that isn't annual: ESG, progress, impact
-        kind, conf = "other", "medium"
-    elif majority:
-        kind, conf = "investor_presentation", "medium"                 # slides: an investor day, a results deck
-    elif quarter_label:
-        kind, conf = "quarterly_results", "medium"
-    elif re.search(r"results|quarter ended|financial results|profit and loss", low):
-        kind, conf = "quarterly_results", "medium"
-    else:
-        kind, conf = None, None
-    if conf:
-        out["report_type"], out["confidence"]["report_type"] = kind, conf
-
+    period_token = any(rx.search(heading) for rx in (_PERIOD_TOKEN, _PERIOD_TOKEN_US, _PERIOD_TOKEN_DE, _PERIOD_TOKEN_JA))
+    quarter_label = period_token or re.search(r"(?<![\w.])Q[1-4](?![\w])", title)
     # --- currency and unit: the first pages, else the rest of what was read (then only a
     # guess); nothing found -> left out, never a default.
     wide = " ".join(flat)
@@ -1165,10 +1139,47 @@ def detect_metadata(pdf_bytes: bytes, max_pages: int = 6, filename: str | None =
     if unit:
         symbol = {"INR": "₹", "USD": "USD", "EUR": "EUR", "GBP": "GBP"}.get(cur[0] if cur else "", "")
         out["reporting_unit"], out["confidence"]["reporting_unit"] = f"{symbol} {unit[0]}".strip(), unit[1]
-    if "report_type" not in out and not cur and not unit and not re.search(
-            r"revenue|profit|ebitda|balance sheet|cash flow|earnings|dividend|financial", low):
-        # Nothing about it is financial (no currency, no unit, no money words): a general document
-        # (a brochure, a course book), so the money checks don't raise notes it can't use.
+    # Financial evidence: a currency or reporting unit, a money word or a fiscal year label. The
+    # weak signs of a report kind (slides, a "Q1" in a heading, the word "results") count only
+    # with it: a synth manual that says "results" or a PR deck in slides is not a financial report.
+    money_words = {m.group(0) for m in re.finditer(
+        r"revenue|profit|ebitda|balance sheet|cash flow|earnings per share|dividend|net income|"
+        r"operating income|total income|segment results|shareholders|investors?\b|analysts?\b|fiscal results|umsatz|ergebnis", low)}
+    talk = bool(money_words or period_token or re.search(r"\bFY\s?'?\d{2}|\b(?:fiscal|financial) year\b", text, re.I))
+    money = bool(cur or unit) or talk
+
+    if _ANNUAL.search(flat[0] if flat else ""):
+        kind, conf = "annual_report", "high"
+    elif _ANNUAL.search(text) and not majority:                       # slides quoting "our annual report" aren't one
+        kind, conf = "annual_report", "medium"
+    elif "investor presentation" in low or "earnings presentation" in low:
+        kind, conf = "investor_presentation", "medium"
+    elif money and re.search(r"\bpresentation\b", " ".join([title, *furniture]), re.I):
+        # the deck calls itself one in its title or on every page: "Earnings Call Presentation",
+        # "Investor and Analyst Presentation", "HDFC Bank Presentation Q2 FY2027"
+        kind, conf = "investor_presentation", "medium"
+    elif named_quarter:
+        # "Quarterly Report on the results for the second quarter", "3Q25 Financial Results"
+        kind, conf = "quarterly_results", "medium"
+    elif money and re.search(r"\breport\b", title, re.I):             # a report that isn't annual: ESG, progress, impact
+        kind, conf = "other", "medium"
+    elif majority and talk:
+        # slides that talk money or name a period: an investor day, a results deck (slides that
+        # only mention an amount are a pitch, a PR plan, a course: a general document)
+        kind, conf = "investor_presentation", "medium"
+    elif quarter_label and money:
+        kind, conf = "quarterly_results", "medium"
+    elif money and re.search(r"results|quarter ended|financial results|profit and loss", low):
+        kind, conf = "quarterly_results", "medium"
+    else:
+        kind, conf = None, None
+    if conf:
+        out["report_type"], out["confidence"]["report_type"] = kind, conf
+
+    if "report_type" not in out:
+        # Nothing convincing says it is a financial report: a general document (a manual, a
+        # letter, a resume, a brochure, a course book), so no year, period or money is asked for
+        # and the money checks don't raise notes it can't use.
         out["report_type"], out["confidence"]["report_type"] = "general", "medium"
 
     # --- period and fiscal year
@@ -1192,4 +1203,76 @@ def detect_metadata(pdf_bytes: bytes, max_pages: int = 6, filename: str | None =
     if period is not None:
         out["period"] = period
         out["confidence"]["period"] = conf
+    if out.get("report_type") == "general":
+        # nothing financial is asked of a general document: a stray "₹ crore" or "Q1" on a slide
+        # isn't its reporting unit or period (the year stays, only to order it among the rest)
+        for k in ("currency", "reporting_unit", "period", "fiscal_year_label"):
+            out.pop(k, None)
+            out["confidence"].pop(k, None)
+        if out.get("company_name") and (whole := _whole_cover_name(pdf_bytes, out["company_name"])):
+            out["company_name"] = whole
+        elif ((not out.get("company_name") or out["confidence"].get("company_name") == "low")
+              and (big := _cover_title_name(pdf_bytes))):
+            # nothing better than the file's name: the person or business the cover is headed with
+            out["company_name"], out["confidence"]["company_name"] = big, "medium"
     return out
+
+
+# Words that make a cover's biggest line a title, not who the document is from.
+_TITLE_WORDS = {"manual", "guide", "report", "portfolio", "resume", "résumé", "cv", "brochure", "presentation",
+                "catalogue", "catalog", "introduction", "welcome", "contents", "proposal", "handbook", "overview",
+                "letter", "deck", "plan", "policy", "agreement", "contract", "invoice", "menu", "the", "of", "and",
+                "for", "to", "a", "an", "in", "on", "with", "user", "annual", "quarterly", "results"}
+
+
+def _cover_title_name(pdf_bytes: bytes) -> str | None:
+    """The cover's largest line when it reads as a name: 2 to 4 capitalised words of letters,
+    none a title word ("Maya Rao" over a portfolio or resume; never "User Manual")."""
+    try:
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        if not doc.page_count:
+            return None
+        sized = []
+        for b in doc[0].get_text("dict")["blocks"]:
+            for ln in b.get("lines", []):
+                t = " ".join("".join(sp["text"] for sp in ln["spans"]).split())
+                if t:
+                    sized.append((max(sp["size"] for sp in ln["spans"]), t))
+    finally:
+        doc.close()
+    if not sized:
+        return None
+    size, line = max(sized, key=lambda x: x[0])
+    words = line.split()
+    if sum(1 for sz, _ in sized if sz >= size - 0.5) > 1:      # more than one line that big: a heading block
+        return None
+    ok = 2 <= len(words) <= 4 and all(
+        w[0].isupper() and w.replace(".", "").replace("-", "").replace("'", "").isalpha()
+        and w.lower().strip(".") not in _TITLE_WORDS for w in words)
+    return line if ok else None
+
+
+def _whole_cover_name(pdf_bytes: bytes, name: str) -> str | None:
+    """A general document names its person or business once, on its cover: "Maya Rao" over a
+    portfolio. The company reader only extends a name by a word that follows it all through the
+    body, so it stops at "Maya". The cover line that starts with the name, when it is a short run
+    of capitalised words (no sentence, no digits), is the whole name."""
+    try:
+        doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
+    except Exception:  # noqa: BLE001 - an unreadable PDF keeps the name it has
+        return None
+    try:
+        if not doc.page_count:
+            return None
+        lines = [" ".join(ln.split()) for ln in doc[0].get_text().splitlines()]
+    finally:
+        doc.close()
+    for ln in lines:
+        words = ln.split()
+        if (ln != name and ln.startswith(name + " ") and 2 <= len(words) <= 4
+                and all(w[0].isupper() and w.replace(".", "").replace("-", "").replace("'", "").isalpha() for w in words)):
+            return ln
+    return None

@@ -27,6 +27,7 @@ from sqlalchemy import text
 from app.config import get_settings
 
 UPGRADE_FIELD = "upgrade"
+CARD_FIELD = "card"          # the trial needs a card first (app.card_trial)
 # Written into a trial build PDF's keywords: "publishpdf-trial:<pages built>/<pages in the PDF>".
 _MARK = "publishpdf-trial:"
 
@@ -64,7 +65,12 @@ def status(s, tenant_id) -> dict[str, Any] | None:
             "days": cfg.trial_days, "days_left": 0 if ended else max(1, int(-(-left // 86400))),
             "daily_pdfs": cfg.trial_daily_pdfs, "pdfs_today": min(len(recent), cfg.trial_daily_pdfs),
             "next_upload_at": next_upload.isoformat() if next_upload else None,
-            "pages": cfg.trial_pages, "credits": cfg.trial_credits}
+            "pages": cfg.trial_pages, "credits": cfg.trial_credits, "card": _card(s, tenant_id)}
+
+
+def _card(s, tenant_id) -> dict[str, Any] | None:
+    from app import card_trial
+    return card_trial.state(s, tenant_id)
 
 
 def check_upload(s, ctx) -> dict[str, Any] | None:
@@ -77,6 +83,10 @@ def check_upload(s, ctx) -> dict[str, Any] | None:
     if st["ended"]:
         raise ReportError(f"Your {st['days']}-day free trial has ended. Choose a plan to upload and convert "
                           "more PDFs. Your published pages stay online.", 402, field=UPGRADE_FIELD)
+    if st.get("card") and st["card"]["needed"]:
+        raise ReportError(f"Add a card to start your {st['days']}-day free trial. You won't be charged today: "
+                          f"{st['card']['plan_name']} starts when the trial ends, and you can cancel before then.",
+                          402, field=CARD_FIELD)
     if st["pdfs_today"] >= st["daily_pdfs"]:
         when = datetime.fromisoformat(st["next_upload_at"]).strftime("%d %b, %H:%M UTC")
         raise ReportError(f"The free trial converts up to {st['daily_pdfs']} PDFs a day. You can upload again "

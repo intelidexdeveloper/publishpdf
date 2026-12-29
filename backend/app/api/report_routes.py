@@ -242,10 +242,13 @@ def _refuse_a_scan(data: bytes) -> None:
     after the person has filled in its details, picked a look and a design and started the build,
     which then stopped with "This PDF is a scan". A PDF with some scanned pages is built: those
     pages show their pictures and are flagged for review. (Only for the v2 reader, which every
-    production build uses; the old reader, in development, reads scans with OCR.)"""
+    production build uses, and only on a server without Tesseract: with it, a scan is read with OCR.)"""
     from app.v2.pieces import has_text
     if not get_settings().pipeline_v2:
         return
+    from shutil import which
+    if which("tesseract"):
+        return                 # its pages are read with OCR when it is built (app.v2.ocr_layer)
     try:
         text_found = has_text(data)
     except Exception:  # noqa: BLE001 - not a readable PDF: store_source says why, in its own words
@@ -290,9 +293,14 @@ async def inspect(file: UploadFile | None = File(None), incoming: str | None = F
         detected = detect_metadata(data, filename=name)
     except Exception:  # noqa: BLE001 - suggestions are best-effort
         log.exception("metadata detection failed")
-        from app.extraction.detect import company_from_filename
-        guess = company_from_filename(name)
-        detected = {"company_name": guess, "confidence": {"company_name": "low"}} if guess else {}
+        detected = {}
+    # A name made from the file's name ("GEO for PR" from "GEO for PR.pdf") is no name the PDF
+    # prints: the box is left empty for the person to type, never filled with the file's name.
+    from app.extraction.detect import company_from_filename
+    if detected.get("company_name") and (detected.get("confidence") or {}).get("company_name") == "low" \
+            and detected["company_name"] == company_from_filename(name):
+        detected.pop("company_name")
+        detected["confidence"].pop("company_name", None)
     # (a trial converts only its first pages: the estimates are for those)
     built = min(out["page_count"], trial_state["pages"]) if trial_state else out["page_count"]
     return {**out, "detected": detected, "build_options": _build_options(ctx, built, _checks_for_pdf(data))}

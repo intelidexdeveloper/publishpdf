@@ -6,6 +6,7 @@ import {
 import { PublicBar, PublicFoot } from "../components/PublicChrome";
 import "../landing.css";
 import { CountUp, reducedMotion, useReveal } from "../motion";
+import { TRIAL } from "../pricing";
 
 /* Every claim on this page is something the product does today. Figures in the stats strip
  * are measured results from our own test runs, and are labelled as such. Mock screens (the
@@ -525,7 +526,7 @@ export default function Landing() {
               <Link className="button primary lg" to="/login">Start free trial <span aria-hidden>→</span></Link>
               <a className="button secondary lg" href="#how">See how it works</a>
             </div>
-            <p className="lp-meta"><span>7 days free</span><span>No card needed</span><span>Live in minutes</span></p>
+            <p className="lp-meta"><span>{TRIAL.days} days free</span><span>No charge until it ends</span><span>Live in minutes</span></p>
           </div>
           <div className="lp-hero-art"><HeroPicture /></div>
         </section>
@@ -588,7 +589,7 @@ export default function Landing() {
           <div><strong>~5 s</strong><span>for a 20-page PDF to become a page</span></div>
           <div><strong>~3 min</strong><span>for a 404-page annual report</span></div>
           <div><strong>0</strong><span>downloads: readers just open the link</span></div>
-          <div><strong>7 days</strong><span>free to try, no card needed</span></div>
+          <div><strong>{TRIAL.days} days</strong><span>free to try, no card needed</span></div>
           <p className="lp-stats-note">Times measured in our own test runs.</p>
         </section>
 
@@ -631,7 +632,7 @@ export default function Landing() {
         <section className="lp-final" data-reveal>
           <Eyebrow>Start with your next PDF</Eyebrow>
           <H>Turn any PDF into a page you can share</H>
-          <p>Upload a PDF and get a link in minutes. 7-day free trial, no card needed.</p>
+          <p>Upload a PDF and get a link in minutes. {TRIAL.days}-day free trial, no card needed.</p>
           <div className="lp-cta center-cta">
             <Link className="button primary lg" to="/login">Start free trial <span aria-hidden>→</span></Link>
             <Link className="button secondary lg" to="/pricing">See pricing</Link>

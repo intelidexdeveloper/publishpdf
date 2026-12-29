@@ -1,8 +1,9 @@
+import { reportTitle } from "../reportName";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, Navigate, useParams } from "react-router-dom";
 import AiUsagePanel, { type AiUsageSummary } from "../components/AiUsage";
-import { api, post, put, REPORT_TYPE_LABEL, ROLE_LABEL, type Job, type Report, type Role } from "../api";
+import { api, post, put, ROLE_LABEL, type Job, type Report, type Role } from "../api";
 import JobTable from "../components/JobTable";
 import { Button } from "../components/Spinner";
 import { reportPath, workspacePath } from "../paths";
@@ -72,7 +73,7 @@ function TenantDetail({ id }: { id: string }) {
           <thead><tr><th scope="col">Report</th><th scope="col">Status</th><th scope="col">Checks</th></tr></thead>
           <tbody>{d.reports.map((r) => (
             <tr key={r.id}>
-              <td><Link to={reportPath(d.tenant.slug, r)}>{r.period_label} {REPORT_TYPE_LABEL[r.report_type]}</Link></td>
+              <td><Link to={reportPath(d.tenant.slug, r)}>{reportTitle(r)}</Link></td>
               <td>{r.status}</td>
               <td className="small">{r.latest_version?.validation ? `${r.latest_version.validation.blocking} blocking · ${r.latest_version.validation.warnings} warnings` : "–"}</td>
             </tr>))}</tbody>

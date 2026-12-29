@@ -7,7 +7,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, EmailStr, Field
 
-from app import billing, page_meter, payments, plans, usage_by_pdf
+from app import billing, card_trial, page_meter, payments, plans, usage_by_pdf
 from app.api.deps import require
 from app.tenancy import Context
 
@@ -198,3 +198,40 @@ def cancel_plan(ctx: Context = Depends(require("team.manage"))) -> dict:
         return billing.cancel_plan(ctx)
     except billing.BillingError as e:
         raise _failed(e) from None
+
+
+# ------------------------------------------------------------------ the card for the free trial
+
+
+@router.post("/trial/card")
+def start_trial_card(request: Request, ctx: Context = Depends(require("team.manage"))) -> dict:
+    """Open a Razorpay subscription whose first charge is the trial's end, for Checkout to save a card on."""
+    try:
+        return card_trial.start(ctx, email=_email(request))
+    except payments.PaymentError as e:
+        raise _failed(e) from None
+
+
+class CardDoneIn(BaseModel):
+    razorpay_payment_id: str = Field(pattern=r"^pay_[A-Za-z0-9]{1,40}$")
+    razorpay_subscription_id: str = Field(pattern=r"^sub_[A-Za-z0-9]{1,40}$")
+    razorpay_signature: str = Field(max_length=200)
+
+
+@router.post("/trial/card/verify")
+def verify_trial_card(body: CardDoneIn, ctx: Context = Depends(require("team.manage"))) -> dict:
+    try:
+        out = card_trial.verify(ctx, body.razorpay_payment_id, body.razorpay_subscription_id, body.razorpay_signature)
+    except payments.PaymentError as e:
+        raise _failed(e) from None
+    return {**out, "plan_state": plans.state(ctx)}
+
+
+@router.post("/trial/card/cancel")
+def cancel_trial_card(ctx: Context = Depends(require("team.manage"))) -> dict:
+    """Before the first charge: cancelled now, never charged (the trial runs to its end)."""
+    try:
+        out = card_trial.cancel(ctx)
+    except payments.PaymentError as e:
+        raise _failed(e) from None
+    return {**out, "plan_state": plans.state(ctx)}

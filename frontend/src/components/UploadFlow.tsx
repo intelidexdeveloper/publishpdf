@@ -1,14 +1,17 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type DragEvent, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { api, ApiError, isUpgradeNeeded, PERIOD_OPTIONS, post, REPORT_TYPE_LABEL, upload, type Report, type ReportType } from "../api";
+import { reportName } from "../reportName";
+import { CardTrialAsk, isCardNeeded } from "./CardTrial";
+import { api, ApiError, DOC_TYPE_LABEL, DOC_TYPE_ORDER, isUpgradeNeeded, PERIOD_OPTIONS, post, upload, type Report, type ReportType } from "../api";
 import { currencyError, samePeriodReports, unitError, unitSuggestions } from "../reportFields";
 import type { TrialState } from "../pages/Credits";
 import { pagesN } from "../allowance";
 import { UpgradeDialog } from "./BillingUi";
 import { IconCheck, IconClose, IconUpload } from "./Icons";
 import { Button, Spinner } from "./Spinner";
-import BuildModePicker, { BUILD_MODE_LABEL, LandingOption, type BuildMode, type BuildOptions } from "./BuildModePicker";
+import BuildModePicker, { LandingOption, type BuildMode, type BuildOptions } from "./BuildModePicker";
+import EditionPicture from "./EditionPicture";
 import { reportPath } from "../paths";
 import { useWorkspaceSlug } from "../workspace";
 
@@ -39,6 +42,7 @@ export function Dropzone({ tenantId, compact = false }: { tenantId: string; comp
   const [progress, setProgress] = useState<number | null>(null);
   // The trial doesn't allow this upload: why, shown over the plans.
   const [upgrade, setUpgrade] = useState<string | null>(null);
+  const [cardAsk, setCardAsk] = useState(false);
 
   async function handle(file: File | undefined) {
     if (!file) return;
@@ -74,7 +78,8 @@ export function Dropzone({ tenantId, compact = false }: { tenantId: string; comp
       setProgress(null);
       setInspected(await upload<Inspected>(`${base}/inspect`, form));
     } catch (e) {
-      if (isUpgradeNeeded(e)) setUpgrade(e.message);
+      if (isCardNeeded(e)) setCardAsk(true);
+      else if (isUpgradeNeeded(e)) setUpgrade(e.message);
       else setError((e as Error).message);
     } finally {
       setBusy(false);
@@ -98,12 +103,13 @@ export function Dropzone({ tenantId, compact = false }: { tenantId: string; comp
           <div className={`progress dz-progress ${progress === null ? "indeterminate" : ""}`} role="progressbar" aria-label="Upload progress"
             aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress ?? undefined}><span style={{ width: `${progress ?? 35}%` }} /></div>
         ) : (
-          <p className="muted small" style={{ margin: 0 }}>Brochures, guides, papers, menus and reports, up to 100+ pages. The PDF needs real text: a fully scanned PDF can't be converted yet.</p>
+          <p className="muted small" style={{ margin: 0 }}>Manuals, resumes, brochures, letters, decks and reports, up to 100+ pages. Scanned PDFs and pages that are pictures are read with OCR.</p>
         )}
         {error && <p className="error" style={{ marginTop: 10 }}>{error}</p>}
       </label>
       {inspected && <ConfirmModal tenantId={tenantId} data={inspected} onClose={() => setInspected(null)} />}
       {upgrade && <UpgradeDialog tenantId={tenantId} reason={upgrade} onClose={() => setUpgrade(null)} />}
+      {cardAsk && <CardTrialAsk tenantId={tenantId} onClose={() => setCardAsk(false)} />}
     </>
   );
 }
@@ -122,7 +128,9 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
   const navigate = useNavigate();
   const ws = useWorkspaceSlug();
   const qc = useQueryClient();
-  const [at, setAt] = useState(0);
+  // A document (portfolio, resume, manual…) whose name the PDF gave has nothing to ask on
+  // Details: it opens on Look, and Back still reaches Details to change the name or type.
+  const [at, setAt] = useState(d.report_type === "general" && d.company_name ? 1 : 0);
   const [company, setCompany] = useState(d.company_name ?? "");
   // Anything the PDF doesn't give starts blank for the person to fill in. A default (this
   // year, Q1, "Quarterly results") looked like a detected value and got published by mistake.
@@ -152,6 +160,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [upgrade, setUpgrade] = useState<string | null>(null);
+  const [cardAsk, setCardAsk] = useState(false);
   const trial = data.trial;
   const cut = trial && data.page_count > trial.pages;
   const found = (k: string) => (d as Record<string, unknown>)[k] !== undefined;
@@ -177,7 +186,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
   // Never chosen for them: two brochures of one year used to become one report, and deleting
   // it deleted both.
   const reports = useQuery({ queryKey: ["reports", tenantId], queryFn: () => api<{ reports: Report[] }>(`/api/tenants/${tenantId}/reports`) });
-  const matches = samePeriodReports(reports.data?.reports ?? [], fyCheck?.year, shownPeriod, type);
+  const matches = type === "general" ? [] : samePeriodReports(reports.data?.reports ?? [], fyCheck?.year, shownPeriod, type);
   const [versionOf, setVersionOf] = useState<string>("");
   const chosenVersionOf = matches.some((r) => r.id === versionOf) ? versionOf : "";
   // The design swatches are read while the person fills in the details (the PDF's design once per PDF).
@@ -205,12 +214,14 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
   }
 
   const estimate: Estimate | undefined = data.estimates?.[edition];
-  // A general (non-financial) document may leave currency and unit empty (backend/app/reports.py).
-  const moneyOptional = type === "general" && !currency.trim() && !unit.trim();
+  // A general document (a manual, a resume, a letter, a brochure) is asked no year, period,
+  // currency or unit: only financial reports are (backend/app/reports.py fills them in).
+  const general = type === "general";
+  const moneyOptional = general && !currency.trim() && !unit.trim();
   const curError = moneyOptional ? null : currencyError(currency);
   const unitErr = moneyOptional ? null : unitError(unit, currency);
-  const detailsOk = !!company.trim() && !!type && !!fy.trim() && !fyCheck?.error && (type === "annual_report" || !!period)
-    && (moneyOptional || (!!currency.trim() && !curError && !!unit.trim() && !unitErr));
+  const detailsOk = !!company.trim() && !!type && (general || (!!fy.trim() && !fyCheck?.error && (type === "annual_report" || !!period)
+    && !!currency.trim() && !curError && !!unit.trim() && !unitErr));
   const designOk = design !== "website" || !!siteTheme;
   const canNext = at === 0 ? detailsOk : at === 2 ? designOk : true;
 
@@ -222,8 +233,11 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
     }
     try {
       const r = await post<{ report_id: string; report_slug?: string | null; version: { id: string } }>(`/api/tenants/${tenantId}/reports/create`, {
-        source_file_id: data.source_file_id, company_name: company, report_type: type, fiscal_year: fy,
-        period: type === "annual_report" ? "fy" : period, currency, reporting_unit: unit,
+        source_file_id: data.source_file_id, company_name: company, report_type: type,
+        // (a general document's year only orders it among the workspace's pages: never asked)
+        fiscal_year: general ? (d.fiscal_year ?? null) : fy,
+        period: general ? "fy" : type === "annual_report" ? "fy" : period,
+        currency: general ? "" : currency, reporting_unit: general ? "" : unit,
         build_mode: mode, credits_shown: bo?.options.find((o) => o.mode === mode)?.max_credits ?? 0,
         landing: landing && edition === "web" && !!bo?.landing?.available, edition, design,
         theme_override: design === "website" ? siteTheme : null,
@@ -241,6 +255,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
     } catch (err) {
       if (err instanceof ApiError && err.field === "fiscal_year") { setFyCheck({ key: fyKey, error: err.message }); setAt(0); }
       else if (err instanceof ApiError && (err.field === "currency" || err.field === "reporting_unit" || err.field === "version_of")) { setError(err.message); setAt(0); }
+      else if (isCardNeeded(err)) setCardAsk(true);
       else if (isUpgradeNeeded(err)) setUpgrade(err.message);
       else setError((err as Error).message);
       setBusy(false);
@@ -261,7 +276,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
     : null);
   const heads: [string, string][] = [
     ["Check the details", `${data.filename} · ${data.page_count} pages · ${formatSize(data.size_bytes)}. We filled these in from the PDF.`],
-    ["How should the page look?", "Choose how your PDF appears on the web, and how much AI to use."],
+    ["How should the page look?", "Choose how your PDF appears on the web."],
     ["Choose a design", "The page is built once, in this design. You can change it later."],
     ["Ready to start", "Everything is set. Here's how long it will take."],
   ];
@@ -304,12 +319,15 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
             </div>
           )}
           <p className="muted small" style={{ margin: "0 0 8px" }}><span className="req" aria-hidden="true">*</span> Required.
-            {type === "general" ? " A general document doesn't need a currency or unit, and we skip the money checks for it." : " Not a financial report? Choose General document as the report type."}</p>
+            {general ? " Nothing else is needed for a document like this." : " Year, period and money details are asked only for financial reports."}</p>
           <div className="form-grid">
-            <label className="field span2"><span className="label">Company <Req /> <Tag k="company_name" /></span><input required value={company} placeholder="Company or organisation, as printed on the PDF" onChange={(e) => setCompany(e.target.value)} />
-              {!company && <span className="hint">We couldn't find the company name in this PDF. Please type it.</span>}</label>
-            <label className="field"><span className="label">Report type <Req /> <Tag k="report_type" /></span>
-              <select required value={type} onChange={(e) => setType(e.target.value as ReportType)}><option value="" disabled hidden />{Object.entries(REPORT_TYPE_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
+            <label className="field span2"><span className="label">What is it? <Req /> <Tag k="report_type" /></span>
+              <select required value={type} onChange={(e) => setType(e.target.value as ReportType)}><option value="" disabled hidden />
+                {DOC_TYPE_ORDER.map((k) => <option key={k} value={k}>{DOC_TYPE_LABEL[k]}</option>)}</select></label>
+            <label className="field span2"><span className="label">{general ? "Name or organisation" : "Company"} <Req /> <Tag k="company_name" /></span>
+              <input required value={company} placeholder={general ? "Who it's from: a person, a business or a brand" : "Company or organisation, as printed on the PDF"} onChange={(e) => setCompany(e.target.value)} />
+              {!company && <span className="hint">{general ? "We couldn't find a name in this PDF. Type the person, business or brand it's from." : "We couldn't find the company name in this PDF. Please type it."}</span>}</label>
+            {!general && <>
             <label className="field"><span className="label">Fiscal year (year it ends) <Req /> <Tag k="fiscal_year" /></span>
               <input value={fy} placeholder="e.g. 2026 or FY2025-26" aria-invalid={!!fyCheck?.error || undefined}
                 aria-describedby="fy-note" onChange={(e) => setFy(e.target.value)} />
@@ -317,16 +335,17 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
                 : fyCheck?.shown ? <span className="hint" id="fy-note">Shown as {fyCheck.shown}</span> : null}</label>
             <label className="field"><span className="label">Period <Req /> <Tag k="period" /></span>
               <select required value={type === "annual_report" ? "fy" : period} disabled={type === "annual_report"} onChange={(e) => setPeriod(e.target.value)}><option value="" disabled hidden />{PERIOD_OPTIONS.map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></label>
-            <label className="field"><span className="label">Currency {type === "general" ? <span className="muted">(optional)</span> : <Req />} <Tag k="currency" /></span>
-              <input required={type !== "general"} maxLength={3} value={currency} placeholder="e.g. INR" aria-invalid={!!curError || undefined} aria-describedby="currency-note"
+            <label className="field"><span className="label">Currency <Req /> <Tag k="currency" /></span>
+              <input required maxLength={3} value={currency} placeholder="e.g. INR" aria-invalid={!!curError || undefined} aria-describedby="currency-note"
                 onChange={(e) => setCurrency(e.target.value.toUpperCase().replace(/[^A-Z]/g, ""))} />
               {curError && <span className="error small" id="currency-note" role="alert">{curError}</span>}</label>
-            <label className="field span2"><span className="label">Reporting unit {type === "general" ? <span className="muted">(optional)</span> : <Req />} <Tag k="reporting_unit" /></span>
-              <input required={type !== "general"} value={unit} list="unit-options" placeholder="e.g. ₹ crore" aria-invalid={!!unitErr || undefined} aria-describedby="unit-note"
+            <label className="field span2"><span className="label">Reporting unit <Req /> <Tag k="reporting_unit" /></span>
+              <input required value={unit} list="unit-options" placeholder="e.g. ₹ crore" aria-invalid={!!unitErr || undefined} aria-describedby="unit-note"
                 onChange={(e) => setUnit(e.target.value)} />
               <datalist id="unit-options">{unitSuggestions(currency).map((u) => <option key={u} value={u} />)}</datalist>
               {unitErr ? <span className="error small" id="unit-note" role="alert">{unitErr}</span>
                 : <span className="hint" id="unit-note">Used only where a table doesn't state its unit. Those tables are flagged for you to confirm.</span>}</label>
+            </>}
           </div>
           {matches.length > 0 && (
             <fieldset className="callout info small same-period" aria-describedby="same-period-note">
@@ -335,7 +354,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
               <label className="check"><input type="radio" name="version-of" checked={!chosenVersionOf} onChange={() => setVersionOf("")} /> A different document: make it a page of its own</label>
               {matches.map((r) => (
                 <label key={r.id} className="check"><input type="radio" name="version-of" checked={chosenVersionOf === r.id} onChange={() => setVersionOf(r.id)} />
-                  {" "}A corrected copy: make it the next version of <strong>{r.company_name} · {r.period_label} {REPORT_TYPE_LABEL[r.report_type]}</strong>{r.live_version_id ? " (its live page stays until you publish this one)" : ""}</label>
+                  {" "}A corrected copy: make it the next version of <strong>{reportName(r)}</strong>{r.live_version_id ? " (its live page stays until you publish this one)" : ""}</label>
               ))}
             </fieldset>
           )}
@@ -347,6 +366,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
               {editionOpts.map((o) => (
                 <label key={o.key} className={`build-option${edition === o.key ? " on" : ""}`}>
                   <input type="radio" name="edition" value={o.key} checked={edition === o.key} onChange={() => setEdition(o.key)} />
+                  <EditionPicture kind={o.key} />
                   <span className="bo-head"><span className="bo-radio" aria-hidden /><span className="bo-title">{o.title}</span></span>
                   <span className="bo-summary">{o.description}</span>
                   {data.estimates?.[o.key] && <span className="bo-best">Takes {data.estimates[o.key].label.toLowerCase()}</span>}
@@ -393,7 +413,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
               <div className="ready-time">
                 <span className="muted small">Estimated time</span>
                 <strong>{estimate?.label ?? "A few minutes"}</strong>
-                <span className="muted small">We read every page, build your {edition === "exact" ? "exact copy" : "web page"} and check every figure.</span>
+                <span className="muted small">We read every page, build your {edition === "exact" ? "exact copy" : "web page"}{general ? " and check it against the PDF" : " and check every figure"}.</span>
               </div>
               {data.credit_estimate && (
                 <div className="ready-time">
@@ -404,15 +424,15 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
               )}
             </div>
             <dl className="ready-summary">
-              <dt>PDF</dt><dd>{company} · {type ? REPORT_TYPE_LABEL[type as ReportType] : ""} · {fyCheck?.shown ?? fy} · {cut && trial
+              <dt>PDF</dt><dd>{company} · {type ? DOC_TYPE_LABEL[type as ReportType] : ""}{general ? "" : ` · ${fyCheck?.shown ?? fy}`} · {cut && trial
                 ? `first ${trial.pages} of ${data.page_count} pages` : `${data.page_count} page${data.page_count === 1 ? "" : "s"}`}</dd>
               {data.pages && data.pages.available !== null && <><dt>Pages</dt><dd>Uses {pagesN(data.pages.needed)} of the {data.pages.available.toLocaleString()} you have left</dd></>}
-              <dt>Look</dt><dd>{editionOpts.find((o) => o.key === edition)?.title} · {BUILD_MODE_LABEL[mode]}{landing && edition === "web" ? " · with an overview page" : ""}</dd>
+              <dt>Look</dt><dd>{editionOpts.find((o) => o.key === edition)?.title}{landing && edition === "web" ? " · with an overview page" : ""}</dd>
               <dt>Design</dt><dd>{designName[design]}{design === "website" && siteUrl ? ` (${siteUrl})` : ""}</dd>
             </dl>
             <p className="callout info small" style={{ margin: 0 }}>
               You don't need to wait here. Close this page if you like: we'll email you when it's ready.
-              If any figures need your decision, you'll confirm them all at once, then publish.
+              {general ? "Then you preview it and publish it in one click." : "If any figures need your decision, you'll confirm them all at once, then publish."}
             </p>
             {canNotify && Notification.permission !== "denied" && (
               <label className="row small" style={{ gap: 8 }}>
@@ -435,6 +455,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
         </div>
       </form>
       {upgrade && <UpgradeDialog tenantId={tenantId} reason={upgrade} onClose={() => setUpgrade(null)} />}
+      {cardAsk && <CardTrialAsk tenantId={tenantId} onClose={() => setCardAsk(false)} />}
     </div>
   );
 }

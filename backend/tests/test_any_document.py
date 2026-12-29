@@ -1,0 +1,160 @@
+"""PDFs that aren't financial reports: a scan read with OCR (app.v2.ocr_layer), a manual's
+contents page with leader dots (pdf.leader_parts, app.v2.contents), the exact edition's headings
+as heading elements (pages.pieces_html), and a general document asked no year or period. The
+PDFs are built in the test."""
+from __future__ import annotations
+
+import shutil
+
+import pymupdf
+import pytest
+
+from app.extraction.detect import detect_metadata
+from app.extraction.pdf import leader_parts, text_layer_words
+from app.reports import validate_metadata
+from app.v2 import contents, ocr_layer
+
+
+def _scan() -> bytes:
+    """A one-page PDF whose page is only a picture of a letter (a phone scan)."""
+    text = pymupdf.open()
+    p = text.new_page(width=595, height=842)
+    p.insert_text((72, 120), "Possession Letter", fontname="hebo", fontsize=26)
+    p.insert_textbox(pymupdf.Rect(72, 160, 520, 400), "We are pleased to hand over possession of your flat "
+                     "in Tower 5 on the twentieth floor.", fontname="helv", fontsize=14)
+    png = p.get_pixmap(dpi=200).tobytes("png")
+    scan = pymupdf.open()
+    scan.new_page(width=595, height=842).insert_image(pymupdf.Rect(0, 0, 595, 842), stream=png)
+    return scan.tobytes()
+
+
+@pytest.mark.skipif(not shutil.which("tesseract"), reason="needs Tesseract")
+def test_a_scanned_page_gets_a_text_layer_read_with_ocr():
+    data = _scan()
+    assert not pymupdf.open(stream=data)[0].get_text().strip()
+    out, pages = ocr_layer.add_text_layer(data)
+    assert pages == [1]
+    words = " ".join(w.text for w in text_layer_words(pymupdf.open(stream=out)[0])[0])
+    assert "Possession" in words and "Tower" in words
+    # the picture is kept as it was: the words are an invisible layer over it
+    assert pymupdf.open(stream=out)[0].get_images()
+
+
+def test_a_pdf_with_text_is_left_as_it_is():
+    doc = pymupdf.open()
+    doc.new_page().insert_text((72, 72), "A page with its own words on it.", fontsize=12)
+    data = doc.tobytes()
+    assert ocr_layer.add_text_layer(data) == (data, [])
+
+
+def _chars(s: str) -> list:
+    return [(c, (i, 0, i + 1, 1)) for i, c in enumerate(s)]
+
+
+@pytest.mark.parametrize("word,parts", [
+    ("Registration.......8", ["Registration", ".......", "8"]),
+    ("7.Effects....23", ["7.Effects", "....", "23"]),
+    (".........21", [".........", "21"]),
+    ("Mix……22", ["Mix", "……", "22"]),
+    ("wait...then", ["wait...then"]),          # an ellipsis in prose is no leader
+    ("3.5", ["3.5"]),
+])
+def test_a_contents_leader_parts_its_word(word, parts):
+    assert ["".join(c for c, _ in p) for p in leader_parts(_chars(word))] == parts
+
+
+def _manual() -> bytes:
+    doc = pymupdf.open()
+    p = doc.new_page(width=420, height=595)
+    p.insert_text((30, 40), "1. Contents", fontname="hebo", fontsize=20)
+    rows = [(30, "2.Introduction", "8"), (45, "Registration", "8"), (45, "Getting in touch", "9"),
+            (30, "3.Getting Started", "10"), (45, "Step 1: Add Serum", "10")]
+    for k, (x, title, n) in enumerate(rows):
+        p.insert_text((x, 80 + 16 * k), title + "." * 30 + n, fontname="helv", fontsize=10)
+    return doc.tobytes()
+
+
+def test_leader_lines_read_as_title_dots_and_number():
+    words = [w.text for w in text_layer_words(pymupdf.open(stream=_manual())[0])[0]]
+    assert "Registration" in words and "8" in words
+    assert not any(w.endswith(".8") or w.startswith("Registration.") for w in words)
+
+
+def test_a_contents_page_is_a_nested_list_without_its_dots():
+    """The labels read the contents page as one paragraph; it becomes a list, one item a line,
+    its numbers figures, its dots gone."""
+    lines = [("p1-t2", 30, "2.Introduction .............................. 8"),
+             ("p1-t3", 45, "Registration .............................. 8"),
+             ("p1-t4", 45, "Getting in touch .............................. 9"),
+             ("p1-t5", 30, "3.Getting Started .............................. 10")]
+    pages = [{"page": 1, "text": [{"id": i, "text": t, "bbox": [x, 80 + 16 * k, 380, 92 + 16 * k]}
+                                  for k, (i, x, t) in enumerate(lines)]}]
+    figs = {"f1": {"id": "f1", "raw": "2.Introduction", "kind": "identifier", "source": {"page": 1, "bbox": [30, 80, 100, 92]}},
+            "f2": {"id": "f2", "raw": "8", "kind": "number", "source": {"page": 1, "bbox": [370, 80, 378, 92]}},
+            "f3": {"id": "f3", "raw": "8", "kind": "number", "source": {"page": 1, "bbox": [370, 96, 378, 108]}},
+            "f4": {"id": "f4", "raw": "9", "kind": "number", "source": {"page": 1, "bbox": [370, 112, 378, 124]}},
+            "f5": {"id": "f5", "raw": "3.Getting", "kind": "identifier", "source": {"page": 1, "bbox": [30, 128, 90, 140]}},
+            "f6": {"id": "f6", "raw": "10", "kind": "number", "source": {"page": 1, "bbox": [366, 128, 378, 140]}}}
+    runs = [{"f": "f1"}, {"t": " ...... "}, {"f": "f2"}, {"t": " Registration ...... "}, {"f": "f3"},
+            {"t": " Getting in touch ...... "}, {"f": "f4"}, {"t": " "}, {"f": "f5"}, {"t": " Started ...... "}, {"f": "f6"}]
+    doc = {"pages": [{"page": 1, "page_role": "contents"}], "figures": figs,
+           "sections": [{"id": "s1", "heading_ids": ["p1-t1"], "blocks": [
+               {"id": "b0", "type": "page_marker", "page": 1, "ids": []},
+               {"id": "b1", "type": "paragraph", "runs": runs, "ids": [i for i, _, _ in lines], "source": {"page": 1}}]}]}
+    assert contents.tidy_contents(doc, pages) == 4
+    block = doc["sections"][0]["blocks"][1]
+    assert block["type"] == "list"
+    text = [["t" in r and r["t"] or figs[r["f"]]["raw"] for r in it["runs"]] for it in block["items"]]
+    assert ["".join(t) for t in text] == ["2.Introduction 8", "Registration 8", "Getting in touch 9", "3.Getting Started 10"]
+    assert [it["level"] for it in block["items"]] == [1, 2, 2, 1]
+    assert not any("." * 3 in r.get("t", "") for it in block["items"] for r in it["runs"])
+    assert set(doc["figures"]) == set(figs)          # every number is still a figure shown
+
+
+def test_a_page_of_prose_is_not_a_contents_page():
+    pages = [{"page": 1, "text": [{"id": "p1-t1", "text": "Serum is a synthesizer...", "bbox": [0, 0, 1, 1]}]}]
+    doc = {"pages": [{"page": 1, "page_role": "content"}], "figures": {}, "sections": []}
+    assert contents.tidy_contents(doc, pages) == 0
+
+
+def test_exact_edition_headings_are_heading_elements():
+    from app.render import pages as pages_mod
+    from app.render.site_exact import heading_boxes
+    schema = {"sections": [{"heading_ids": ["p1-t1"], "source": {"page": 1, "bbox": [30, 20, 200, 44]},
+                            "blocks": [{"type": "heading", "level": 2, "source": {"page": 1, "bbox": [30, 60, 200, 74]}}]}]}
+    boxes = heading_boxes(schema)[1]
+    assert [b[4] for b in boxes] == [2, 3]
+
+    class P:
+        def __init__(self, text, y):
+            self.text, self.baseline, self.size, self.x0, self.x1 = text, y, 12.0, 40.0, 120.0
+    ps = [P("Introduction", 40), P("Registration", 72), P("Body text here", 100)]
+    html = pages_mod.pieces_html(ps, lambda p: f"<span class=\"w\">{p.text}</span>", boxes)
+    assert '<h2 class="wh"><span class="w">Introduction</span></h2>' in html
+    assert '<h3 class="wh"><span class="w">Registration</span></h3>' in html
+    assert "<h" not in html.split("Registration")[1]
+
+
+def test_a_manual_is_a_general_document_asked_no_year():
+    meta = detect_metadata(_manual(), filename="Serum_Manual.pdf")
+    assert meta["report_type"] == "general"
+    assert "period" not in meta and "currency" not in meta
+    out = validate_metadata({"company_name": "Xfer Records", "report_type": "general", "fiscal_year": None,
+                             "period": "", "currency": "", "reporting_unit": ""})
+    assert out["period"] == "fy" and out["fiscal_year"] >= 2026 and out["currency"] == "XXX"
+
+
+def test_a_portfolio_keeps_the_whole_name_on_its_cover():
+    import pymupdf
+
+    from app.extraction.detect import detect_metadata
+    doc = pymupdf.open()
+    p = doc.new_page()
+    p.insert_text((72, 90), "Maya Rao", fontsize=28)
+    p.insert_text((72, 120), "Product designer · Portfolio", fontsize=14)
+    p.insert_text((72, 440), "I design calm, useful software for small teams.", fontsize=12)
+    q = doc.new_page()
+    q.insert_text((72, 90), "Selected work", fontsize=22)
+    q.insert_text((72, 155), "Redesigned sign-up so members book in two taps.", fontsize=11)
+    d = detect_metadata(doc.tobytes(), filename="portfolio.pdf")
+    assert d["report_type"] == "general" and d["company_name"] == "Maya Rao"

@@ -182,7 +182,7 @@ export default function Pricing() {
 
         <section className="lp-final">
           <h2>Share your next PDF as a page<span className="dot">.</span></h2>
-          <p><IconShield size={16} /> {TRIAL.days} days free. No card needed.</p>
+          <p><IconShield size={16} /> {TRIAL.days} days free. Add a card at signup; no charge until the trial ends.</p>
           <div className="lp-cta center-cta">
             <Link className="button primary lg" to="/login">Start free trial <span aria-hidden>→</span></Link>
             <Link className="button secondary lg" to="/login">Sign in</Link>

@@ -29,7 +29,7 @@ export interface PublicPlan {
 }
 
 export interface TrialTerms { days: number; dailyPdfs: number; pages: number; credits: number }
-export const TRIAL: TrialTerms = { days: 7, dailyPdfs: 3, pages: 10, credits: 150 };
+export const TRIAL: TrialTerms = { days: 3, dailyPdfs: 3, pages: 10, credits: 150 };
 
 /** Each paid plan's monthly allowance, in credits (the server's PLANS; its pages come from them). */
 const STARTER_CREDITS = 500, PRO_CREDITS = 2000;
@@ -61,7 +61,7 @@ export const planCopy = (trial: TrialTerms = TRIAL): PublicPlan[] => [
     projects: { value: String(trial.dailyPdfs), unit: "a day" },
     pages: { value: String(trial.pages), unit: "per project" },
     note: `${trial.days} days free · ${creditsN(trial.credits)}`,
-    blurb: `Try PublishPDF on your own PDFs for ${trial.days} days. No card needed.`,
+    blurb: `Try PublishPDF on your own PDFs for ${trial.days} days. No charge until it ends; cancel any time before then.`,
     features: [
       `${trial.days} days, ${trial.dailyPdfs} projects a day`,
       `The first ${trial.pages} pages of each project converted; later pages shown blurred`,

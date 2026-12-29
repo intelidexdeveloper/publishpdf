@@ -1,3 +1,4 @@
+import { type TrialCard } from "../components/CardTrial";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { api, post, useTenantRole } from "../api";
@@ -66,6 +67,8 @@ export const PAY_OFF = "Online payment is being switched on. To change your plan
 export interface TrialState {
   started_at: string; ends_at: string; ended: boolean; days: number; days_left: number;
   daily_pdfs: number; pdfs_today: number; next_upload_at: string | null; pages: number; credits: number;
+  /** The card at signup (backend/app/card_trial.py), or null when the trial needs none. */
+  card?: TrialCard | null;
 }
 interface Payment {
   at: string; plan: string; plan_name: string; amount_paise: number; currency: string; credits: number;

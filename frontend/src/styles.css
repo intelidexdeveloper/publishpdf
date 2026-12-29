@@ -916,3 +916,11 @@ button.link.danger-link { color: var(--danger, #b42318); }
 .same-period legend { float: left; width: 100%; padding: 0; margin-bottom: 4px; }
 .same-period legend + * { clear: both; }
 .same-period .check { margin: 4px 0; }
+
+/* The upload's "How should the page look?" pictures (components/EditionPicture.tsx). */
+.edition-pic { display: block; height: 112px; margin: -4px -4px 2px; color: var(--text); border-radius: 10px; overflow: hidden; }
+.edition-pic svg { display: block; }
+
+/* The card at signup (components/CardTrial.tsx) */
+.card-trial-points { margin: 0 0 14px; padding-left: 18px; display: grid; gap: 6px; }
+.trial-banner .link { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }

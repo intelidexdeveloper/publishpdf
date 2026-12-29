@@ -784,25 +784,57 @@ def _chart_axis(ps: list[Piece]) -> bool:
     return False
 
 
-def pieces_html(ps: list[Piece], one) -> str:
+def pieces_html(ps: list[Piece], one, heads: list | None = None) -> str:
     """The pieces' HTML with real word breaks between them. Each piece is positioned on its
     own, so on screen nothing changes (whitespace between absolute boxes takes no room),
     but copied text, search engines and screen readers get "Enterprise for" and "credo
-    Nation First", not "Enterprisefor" and "credoNation First"."""
+    Nation First", not "Enterprisefor" and "credoNation First". `heads`: the page's heading
+    boxes (heading_level): the pieces of one heading, one after another, are one heading element
+    around them (<h3 class="wh">Step 1: Add Serum</h3>, drawn as the lines were)."""
     out, prev = [], None
+    open_box = None
     for p in ps:
+        box = heading_box(p, heads)
+        if open_box is not None and box is not open_box:
+            out.append(f"</h{open_box[4]}>")
+            open_box = None
         if prev is not None:
             text, before = p.text or "0", prev.text or "0"
             same_line = abs(p.baseline - prev.baseline) < 0.3 * max(p.size, prev.size)
             touching = same_line and p.x0 - prev.x1 < 0.12 * p.size        # a font change mid-word
-            if not (touching or text.startswith(_NO_SPACE_BEFORE) or (not same_line and before.endswith("-"))):
+            # (a contents line's leader and its page number are two words: "......" "8")
+            leader = before.endswith("...") or text.startswith("...")
+            if leader or not (touching or text.startswith(_NO_SPACE_BEFORE) or (not same_line and before.endswith("-"))):
                 out.append(" ")
+        if box is not None and open_box is None:
+            out.append(f'<h{box[4]} class="wh">')
+            open_box = box
         out.append(one(p))
         prev = p
+    if open_box is not None:
+        out.append(f"</h{open_box[4]}>")
     return "".join(out)
 
 
+def heading_box(p: Piece, boxes: list | None) -> tuple | None:
+    """The heading box ((x0, y0, x1, y1, level), level 2-6: site_exact.heading_boxes) a line of
+    text is set in, else None."""
+    if not boxes:
+        return None
+    x = (p.x0 + p.x1) / 2
+    y = p.baseline - p.size * 0.35
+    for b in boxes:
+        x0, y0, x1, y1, _level = b
+        if x0 - 2 <= x <= x1 + 2 and y0 - 2 <= y <= y1 + 2:
+            return b
+    return None
+
+
 def piece_html(p: Piece, W: float, H: float, figures: dict, y0: float = 0.0, x0: float = 0.0) -> str:
+    return _piece_html(p, W, H, figures, y0, x0)
+
+
+def _piece_html(p: Piece, W: float, H: float, figures: dict, y0: float = 0.0, x0: float = 0.0) -> str:
     asc, desc = _metrics(p.stem, p.weight)
     top = p.baseline - p.size * (1 + asc - desc) / 2          # line-height:1 box top
     target = max(0.1, p.x1 - p.x0)
@@ -1092,6 +1124,7 @@ def _build_page(n: int) -> dict:
     # images are rarely reused, and that cache got the worker killed for running out of memory.
     pymupdf.TOOLS.store_shrink(100)
     doc, schema, figures = _W["doc"], _W["schema"], _W["schema"]["figures"]
+    heads = (schema.get("headings") or {}).get(n) or (schema.get("headings") or {}).get(str(n))
     page = doc[n - 1]
     W = page.rect.width
     ocr = _W["methods"].get(n) == "ocr"
@@ -1141,7 +1174,7 @@ def _build_page(n: int) -> dict:
         vis[bid] = {"w": rw, "h": rh, "img_w": _n(W / rw * 100), "left": _n((x0) / rw * 100),
                     "top": _n((y0 - c0) / rh * 100), "html": ov, "box": (x0, y0, x1, y1)}
     return {"n": n, "kind": "part", "W": W, "c0": c0, "c1": c1, "webp": webp(crop), "pdf_page": printed, "bg_w": crop.width,
-            "bg_h": crop.height, "body": pieces_html(inside, lambda p: piece_html(p, W, H, figures, c0)), "ocr": ocr,
+            "bg_h": crop.height, "body": pieces_html(inside, lambda p: piece_html(p, W, H, figures, c0), heads), "ocr": ocr,
             "vis": vis, **({"menu": menu} if menu else {})}
 
 

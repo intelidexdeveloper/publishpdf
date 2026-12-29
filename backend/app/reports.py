@@ -553,6 +553,13 @@ def validate_metadata(meta: dict[str, Any]) -> dict[str, Any]:
     if meta.get("report_type") not in REPORT_TYPES:
         raise ReportError("Choose a report type.")
     out["report_type"] = meta["report_type"]
+    if out["report_type"] == "general":
+        # A general document (a manual, a resume, a letter) is asked no year or period: its year
+        # only orders it among the workspace's pages (the year the PDF prints, else this year).
+        if meta.get("fiscal_year") in (None, ""):
+            meta = {**meta, "fiscal_year": datetime.now(timezone.utc).year}
+        if not meta.get("period"):
+            meta = {**meta, "period": "fy"}
     try:                       # "FY2025-26", "FY26", "2025-26", 2026 ... -> 2026, as written
         fy = parse_fiscal_year(meta.get("fiscal_year"))
     except FiscalYearError as e:
@@ -711,7 +718,10 @@ def assign_report_slug(s: Session, report: Report, fy_label: str | None) -> None
     from sqlalchemy.exc import DBAPIError
 
     from app import slugs
-    title = slugs.report_title(period_label(report.period, report.fiscal_year, fy_label), report.report_type)
+    # A general document (portfolio, resume, manual) is named by who it's from: "maya-rao",
+    # never "fy2026-general".
+    title = (report.company_name or "document") if report.report_type == "general" else \
+        slugs.report_title(period_label(report.period, report.fiscal_year, fy_label), report.report_type)
     try:
         with s.begin_nested():
             # one new report at a time per workspace picks a slug (the lock lasts until commit)

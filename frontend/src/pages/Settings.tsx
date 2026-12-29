@@ -56,7 +56,7 @@ export default function Settings() {
         <div className="card">
           <h2>AI and your pages</h2>
           <p className="muted small" style={{ marginTop: 0 }}>
-            You choose how much AI each PDF uses when you upload it: AI just for layout, or AI throughout, with
+            AI reads and builds each PDF you upload, with
             an estimate of the AI credits shown first. Your plan, its limits, top-ups and their history are on{" "}
             <Link to={workspacePath(ws, "usage")}>Usage</Link>; payments and billing details are on{" "}
             <Link to={workspacePath(ws, "billing")}>Billing</Link>.

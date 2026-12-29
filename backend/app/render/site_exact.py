@@ -235,7 +235,26 @@ def page_figures(schema: dict) -> dict:
     is printed in the artwork, never re-set as text)."""
     figs = {k: f for k, f in (schema.get("figures") or {}).items()
             if f.get("method", "text_layer") in ("text_layer", "ocr") and (f.get("source") or {}).get("bbox")}
-    return {"figures": figs, "sections": []}
+    return {"figures": figs, "sections": [], "headings": heading_boxes(schema)}
+
+
+def heading_boxes(schema: dict) -> dict[int, list[tuple]]:
+    """Where each page's headings are printed, with their level: a section's heading an <h2>, a
+    heading inside it one level below its own (<h3> and down; the page's <h1> is its chapter's
+    title). The lines set there are drawn as those heading elements (pages.piece_html)."""
+    out: dict[int, list[tuple]] = {}
+
+    def add(src: dict | None, level: int) -> None:
+        src = src or {}
+        if src.get("page") and src.get("bbox") and len(src["bbox"]) == 4:
+            out.setdefault(int(src["page"]), []).append((*map(float, src["bbox"]), level))
+    for sec in schema.get("sections") or []:
+        if sec.get("heading_ids") and sec.get("heading_source") != "picture":
+            add(sec.get("source"), 2)
+        for b in sec.get("blocks") or []:
+            if b.get("type") == "heading" and not b.get("from_picture"):
+                add(b.get("source"), min(6, max(3, int(b.get("level") or 2) + 1)))
+    return out
 
 
 def draw_pages(schema: dict, pdf_bytes: bytes, *, progress=None, max_pages: int | None = None,
@@ -257,7 +276,8 @@ def drawing_key(schema: dict, pdf_sha: str) -> str:
                 (f.get("source") or {}).get("bbox"), (f.get("source") or {}).get("page"),
                 len((f.get("source") or {}).get("parts") or [])] for k, f in figs.items()}
     methods = {str(p.get("page")): p.get("method") for p in schema.get("pages") or []}
-    blob = json.dumps({"pdf": pdf_sha, "figs": keep, "methods": methods, "code": code_version()}, sort_keys=True,
+    heads = {str(k): v for k, v in heading_boxes(schema).items()}
+    blob = json.dumps({"pdf": pdf_sha, "figs": keep, "methods": methods, "heads": heads, "code": code_version()}, sort_keys=True,
                       default=str)
     return hashlib.sha256(blob.encode()).hexdigest()[:24]
 

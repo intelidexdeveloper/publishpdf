@@ -1,13 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, formatDateTime, REPORT_TYPE_LABEL, useTenantRole, type Report } from "../api";
+import { api, formatDateTime, useTenantRole, type Report } from "../api";
 import { useMe } from "../App";
 import { Dropzone } from "../components/UploadFlow";
 import { SkeletonCards } from "../components/Spinner";
 import { reportPath } from "../paths";
 import { isShown, searchReports, SHOWS, type Show } from "../reportList";
-import { reportName } from "../reportName";
+import { reportName, reportTitle } from "../reportName";
 import { useReports, useTenantId, useWorkspaceSlug } from "../workspace";
 
 const STATUS_CLASS: Record<string, string> = {
@@ -100,8 +100,8 @@ export default function Home() {
                     <div className="rc-thumb">{v && v.schema_sha256 && <img loading="lazy" decoding="async" alt="" src={`/api/tenants/${tenantId}/reports/${r.id}/versions/${v.id}/thumb.webp`}
                       onError={(e) => { e.currentTarget.style.display = "none"; }} />}</div>
                     <div style={{ minWidth: 0 }}>
-                      <div className="rc-title">{r.period_label} {REPORT_TYPE_LABEL[r.report_type]}</div>
-                      <div className="muted small" style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.company_name}</div>
+                      <div className="rc-title">{reportTitle(r)}</div>
+                      <div className="muted small" style={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{r.report_type === "general" ? "Document" : r.company_name}</div>
                       <div style={{ marginTop: 6 }}><span className={`badge ${STATUS_CLASS[r.status] ?? ""}`}>{r.status}</span></div>
                     </div>
                   </div>
@@ -111,6 +111,7 @@ export default function Home() {
                   <div className="rc-foot">
                     <span>
                       {r.status === "Processing" && v?.stage ? v.stage.replace(/^(\w+):\s*/, "") :
+                        v?.validation && !v.validation.figures_checked ? "Nothing to check" :
                         v?.validation ? `${v.validation.passed.toLocaleString()} of ${v.validation.figures_checked.toLocaleString()} figures verified` : "–"}
                     </span>
                     <span>{formatDateTime(r.updated_at).split(",")[0]}</span>

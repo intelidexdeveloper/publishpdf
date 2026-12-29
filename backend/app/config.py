@@ -313,14 +313,20 @@ class Settings(BaseSettings):
     # rest shown blurred on the web page and in the PDF), within this many AI credits in all.
     # Then it is asked to upgrade. TRIAL_ENABLED=false: the Free plan is 50 AI credits a month.
     trial_enabled: bool = Field(default=True, alias="TRIAL_ENABLED")
-    trial_days: int = Field(default=7, ge=1, alias="TRIAL_DAYS")
+    trial_days: int = Field(default=3, ge=1, alias="TRIAL_DAYS")
     trial_daily_pdfs: int = Field(default=3, ge=1, alias="TRIAL_DAILY_PDFS")
     trial_pages: int = Field(default=10, ge=1, alias="TRIAL_PAGES")
     trial_credits: int = Field(default=150, ge=0, alias="TRIAL_CREDITS")
+    # A card at signup (app.card_trial): a workspace on the trial adds a card (or a UPI mandate)
+    # before its first upload, through a Razorpay subscription to this plan that first charges when
+    # the trial ends, then monthly. Cancelling during the trial charges nothing. Only applies when
+    # payments are set up and this plan has a price; TRIAL_CARD_REQUIRED=false turns it off.
+    trial_card_required: bool = Field(default=True, alias="TRIAL_CARD_REQUIRED")
+    trial_card_plan: str = Field(default="starter", alias="TRIAL_CARD_PLAN")
 
     @field_validator("cookie_secure", "mfa_required_for_admins", "allow_self_signup", "s3_path_style",
                      "razorpay_allow_live", "razorpay_reconcile_after_minutes", "trial_enabled", "trial_days",
-                     "trial_daily_pdfs", "trial_pages", "trial_credits", "smtp_port", "view_log_seconds",
+                     "trial_daily_pdfs", "trial_pages", "trial_credits", "trial_card_required", "smtp_port", "view_log_seconds",
                      "view_keep_days", "public_cache_mb", "job_concurrency", "standby_worker_region",
                      "standby_start_minutes", "standby_stop_minutes", mode="before", check_fields=False)
     @classmethod

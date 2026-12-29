@@ -254,9 +254,14 @@ def normalise_pieces(pieces: Any) -> dict[int, dict]:
 # ------------------------------------------------------------------ small helpers
 
 
+_LEADER_RUN = re.compile(r"(?:\.\s?){3,}|…+|·{3,}")
+
+
 def squash(s: str) -> str:
-    """Text without its spaces: how verify compares the web text with the pieces'."""
-    return re.sub(r"\s+", "", s or "")
+    """Text without its spaces, or a contents line's leader dots ("Title......8": the dots say
+    nothing, and the contents list leaves them out, app.v2.contents): how verify compares the web
+    text with the pieces'."""
+    return _LEADER_RUN.sub("", re.sub(r"\s+", "", s or ""))
 
 
 def collapse(s: str) -> str:

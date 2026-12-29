@@ -300,4 +300,6 @@ def cancel_plan(ctx: Context) -> dict[str, Any]:
                      before={"plan": row.plan, "paid_through": row.plan_paid_through.isoformat()},
                      after={"plan": row.plan, "ends_on": row.plan_paid_through.isoformat(),
                             "then": plans.DEFAULT_PLAN})
+    from app import card_trial
+    card_trial.stop_renewal(tid)
     return plans.state(ctx)

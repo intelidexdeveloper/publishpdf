@@ -116,7 +116,7 @@ export default function PreviewTab({ tenantId, report, version, hidePublish = fa
         <a href={previewUrl} target="_blank" rel="noreferrer">Open preview in a new tab</a>
         <span className="muted small">This is exactly the page that will publish (the preview adds only scroll syncing and clickable figures).</span>
       </div>
-      {editable && !figId && <p className="muted small" style={{ margin: 0 }}><strong>To correct a number, click it on the web page.</strong></p>}
+      {editable && !figId && !!version.headline?.figures && <p className="muted small" style={{ margin: 0 }}><strong>To correct a number, click it on the web page.</strong></p>}
       {editable && figId && (
         <section className="card figure-panel" aria-label="Correct this figure">
           <div className="toolbar" style={{ justifyContent: "space-between" }}>
@@ -246,7 +246,9 @@ export function PublishPanel({ tenantId, report, version, isAdmin, siteOrigin, o
           {summary}
           {same ? <p className="callout ok small">Only the design changed. The figures, text and tables are the same as on your live page, which were approved when it was published.</p> : <label className="check">
             <input type="checkbox" checked={confirmed} disabled={!ready} onChange={(e) => setConfirmed(e.target.checked)} />
-            I have reviewed the figures on this page against the PDF.
+            {report.report_type === "general" || !version.headline?.figures
+              ? "I have checked this page against the PDF."
+              : "I have reviewed the figures on this page against the PDF."}
           </label>}
           {err && <p className="error" role="alert">{err}</p>}
           <div className="btn-row">

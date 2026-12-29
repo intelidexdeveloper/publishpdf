@@ -553,6 +553,27 @@ def lowered_digits(spans: list[dict]) -> dict[int, float]:
     return out
 
 
+# A contents line's leader set with no space before its page number: "Registration.......8",
+# "7.Effects....23", "Mix……22". The title, the leader and the number are three words, so the
+# page number is a number (not one identifier with the title) and the dots are no part of it.
+_LEADER_WORD = re.compile(r"(?:\.{3,}|…+|·{3,})(?=(?:[0-9]{1,4}|[ivxlcdm]{1,6})$)", re.I)
+
+
+def leader_parts(chars: list, keep: bool = False) -> list[list]:
+    """A word's characters ((char, box) pairs) split at a contents leader before a page number
+    (_LEADER_WORD): [title, leader, number], each a word of its own; else the word as it is.
+    `keep`: never split (a turned line, a word with a raised mark)."""
+    if not chars:
+        return []
+    if keep:
+        return [chars]
+    s = "".join(c for c, _ in chars)
+    m = _LEADER_WORD.search(s)
+    if not m:
+        return [chars]
+    return [p for p in (chars[:m.start()], chars[m.start():m.end()], chars[m.end():]) if p]
+
+
 def text_layer_words(page: pymupdf.Page, *, hidden: list | None = None,
                      turned_numbers: bool = False) -> tuple[list[Word], int, int]:
     """Words from the text layer, built from characters so every word has an exact bbox.
@@ -630,7 +651,7 @@ def text_layer_words(page: pymupdf.Page, *, hidden: list | None = None,
 
             def flush() -> None:
                 nonlocal cur, cur_unseen, cur_gone
-                if cur:
+                for cur in leader_parts(cur, bool(raised_at) or turned):
                     text = "".join(c for c, _ in cur).strip()
                     xs0 = min(b[0] for _, b in cur)
                     ys0 = min(b[1] for _, b in cur)

@@ -247,7 +247,7 @@ export default function Login() {
           {!orphan && step === "profile" && (
             <form onSubmit={signup}>
               <h1>Create your workspace</h1>
-              <p className="muted">You're new here. Tell us who you are, and you'll be the admin of your company's workspace.</p>
+              <p className="muted">You're new here. Tell us who you are, and you'll be the admin of your company's workspace. Next you'll add a card to start the free trial: you won't be charged until it ends, and you can cancel before then.</p>
               <label className="field">
                 <span className="label">Your name</span>
                 <input required autoFocus value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" />

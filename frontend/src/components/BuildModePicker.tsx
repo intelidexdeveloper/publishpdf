@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { IconCheck, IconSparkle } from "./Icons";
 
 export type BuildMode = "layout" | "full";
@@ -58,7 +59,7 @@ export function LandingOption({ data, value, onChange }: {
 }
 
 export const BUILD_MODE_LABEL: Record<BuildMode, string> = {
-  layout: "AI just for layout",
+  layout: "AI builds the layout",
   full: "Use AI to build the page",
 };
 
@@ -81,14 +82,6 @@ const BEST: Record<BuildMode, string> = {
   full: "Long or scanned PDFs, and reports full of figures: least for you to review",
 };
 
-const rows = (checks: BuildOptions["checks"]): { label: string; cells: Record<BuildMode, string> }[] => [
-  { label: "Words and numbers", cells: { layout: "Always from the PDF", full: "Always from the PDF" } },
-  { label: `Up to ${checks?.max_per_figure ?? 9} checks per figure`, cells: { layout: "Yes, flagged figures come to you", full: "Yes, AI re-reads flagged figures first" } },
-  { label: "Every page", cells: { layout: "Rebuilt as a web page by AI", full: "Rebuilt as a web page by AI" } },
-  { label: "Figures flagged by checks", cells: { layout: "You review every one", full: "AI double-checks first; you review what's left" } },
-  { label: "Section labels", cells: { layout: "Rules", full: "Rules, then AI for the rest" } },
-];
-
 const creditsText = (n: number) => `${n.toLocaleString()} AI credit${n === 1 ? "" : "s"}`;
 
 /** The ways to build a PDF's page and what each does, the recommended one first. What the AI work
@@ -99,21 +92,27 @@ export default function BuildModePicker({ data, value, onChange, current, usage 
   usage?: { low: number; high: number } | null;
 }) {
   const a = data.allowance;
-  const options = [...data.options].sort((x, y) => Number(y.mode === "full") - Number(x.mode === "full"));
+  // One way to build a page is offered: the recommended one (full AI), or, where the plan doesn't
+  // allow it on a PDF this long, AI layout, so the PDF can still be built.
+  const one = data.options.find((o) => o.mode === data.default && o.available)
+    ?? data.options.find((o) => o.mode === "full" && o.available) ?? data.options.find((o) => o.available) ?? data.options[0];
+  const options = one ? [one] : [];
+  // (the one offered is the one built: a rebuild of a page once built otherwise follows it)
+  useEffect(() => { if (one && value !== one.mode) onChange(one.mode); }, [one, value, onChange]);
   const chosen = data.options.find((o) => o.mode === value);
   // What AI may still spend: the month's allowance left plus any bought top-ups.
   const left = a ? (a.available ?? a.remaining) : null;
   const short = !!chosen && left !== null && (usage ? usage.high : chosen.max_credits) > left;
   return (
     <fieldset className="build-picker">
-      <legend>How should we build the web page?</legend>
+      <legend>How we build it</legend>
       <div className="build-options" role="radiogroup">
         {options.map((o) => {
           const on = value === o.mode;
           const rec = o.mode === data.default;
           return (
             <label key={o.mode} className={`build-option${on ? " on" : ""}${rec ? " rec" : ""}${o.available ? "" : " disabled"}`}>
-              {rec && <span className="bo-ribbon">Recommended</span>}
+
               <input type="radio" name="build_mode" value={o.mode} checked={on} disabled={!o.available} onChange={() => onChange(o.mode)} />
               <span className="bo-head">
                 <span className="bo-radio" aria-hidden />
@@ -141,19 +140,6 @@ export default function BuildModePicker({ data, value, onChange, current, usage 
           is built without AI, and nothing fails.
         </p>
       )}
-      <details className="bo-compare">
-        <summary className="small">Compare the options</summary>
-        <div className="table-wrap">
-          <table>
-            <thead><tr><th />{options.map((o) => <th key={o.mode}>{BUILD_MODE_LABEL[o.mode]}</th>)}</tr></thead>
-            <tbody>
-              {rows(data.checks).map((r) => (
-                <tr key={r.label}><th scope="row">{r.label}</th>{options.map((o) => <td key={o.mode}>{r.cells[o.mode]}</td>)}</tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </details>
     </fieldset>
   );
 }

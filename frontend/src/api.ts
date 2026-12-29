@@ -90,7 +90,17 @@ export const REPORT_TYPE_LABEL: Record<ReportType, string> = {
   investor_presentation: "Investor presentation",
   annual_report: "Annual report",
   other: "Other",
-  general: "General document",
+  general: "Document",
+};
+/** What the upload asks "What is it?" with: a document first (most PDFs are not financial
+ *  reports), then the financial kinds, which alone are asked a year, period and currency. */
+export const DOC_TYPE_ORDER: ReportType[] = ["general", "annual_report", "quarterly_results", "investor_presentation", "other"];
+export const DOC_TYPE_LABEL: Record<ReportType, string> = {
+  general: "A document (manual, resume, brochure, letter, deck, guide…)",
+  annual_report: "Annual report",
+  quarterly_results: "Quarterly results",
+  investor_presentation: "Investor presentation",
+  other: "Other financial report",
 };
 export const PERIOD_OPTIONS: [string, string][] = [
   ["q1", "Q1"], ["q2", "Q2"], ["q3", "Q3"], ["q4", "Q4"], ["h1", "H1 (half year)"], ["h2", "H2"], ["9m", "Nine months"], ["fy", "Full year"],

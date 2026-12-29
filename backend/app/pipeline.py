@@ -150,9 +150,17 @@ def stage_extract(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
                 _set_stage(ctx, vid, f"extract: reading page {done} of {total}")
 
         if get_settings().pipeline_v2:
+            # Pages that are only pictures (a scan, a phone-camera PDF, slides saved as images) get
+            # a searchable text layer first, read with OCR on this server; the stored copy is that
+            # searchable PDF from then on (its pictures unchanged), so the page, the checks and
+            # the download all read the same words. Done once: a page with words is never re-read.
+            pdf, ocr_pages = _ocr_scanned_pages(ctx, vid, sha, pdf)
             # v2 only: when it can't read the PDF the build stops with a plain message (never the
             # old reader instead)
             schema, artifact, v2 = _extract_v2(ctx, vid, sha, pdf, meta, on_page)
+            if ocr_pages:
+                # (the checks re-read these pages' words from the stored, now searchable, PDF)
+                v2["ocr_pages"] = ocr_pages
         else:
             # PIPELINE_V2 off: tests and development only (production never turns it off)
             schema, artifact = extract(pdf, meta, llm=_llm_for(ctx, vid), max_pages=get_settings().max_pages,
@@ -184,9 +192,27 @@ def stage_extract(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
             **({"pipeline": "v2", "v2": v2} if v2 else {})}
 
 
+def _ocr_scanned_pages(ctx: Context, vid: uuid.UUID, sha: str, pdf: bytes) -> tuple[bytes, list[int]]:
+    """The PDF with a text layer read by OCR on its picture-only pages (app.v2.ocr_layer), stored
+    back under its source key; (pdf, those pages). Nothing to read, or OCR failing: as it was."""
+    from app.v2 import ocr_layer
+
+    def on_ocr(done: int, total: int) -> None:
+        _set_stage(ctx, vid, f"extract: reading scanned page {done} of {total}")
+    try:
+        out, pages = ocr_layer.add_text_layer(pdf, progress=on_ocr)
+    except Exception:  # noqa: BLE001 - the reader then says plainly what it can't read
+        log.exception("OCR text layer failed for version %s", vid)
+        return pdf, []
+    if pages:
+        storage.put(ctx, source_key(sha), out, "application/pdf")
+        log.info("OCR read %d picture-only pages of version %s", len(pages), vid)
+    return out, pages
+
+
 # What the person sees when v2 can't build a PDF (Step 1's "We couldn't process this PDF." box).
-STOP_SCANNED = ("This PDF is a scan: its pages are images with no text. Only PDFs with real text can be "
-                "turned into a web page for now.")
+STOP_SCANNED = ("We couldn't read any text in this PDF, even with OCR: its pages may be blank, too blurry "
+                "or handwritten. Try a clearer scan, or the original file it was exported from.")
 STOP_NO_CREDITS = "Your AI credits are used up. Add credits in Usage or choose a bigger plan, then build again."
 STOP_NOT_SET_UP = "AI reading isn't set up on this server yet."
 STOP_RETRY = "We couldn't read this PDF right now. Please try again."

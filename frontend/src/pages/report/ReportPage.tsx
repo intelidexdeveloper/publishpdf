@@ -15,6 +15,7 @@ import { IconCheck } from "../../components/Icons";
 import { Logo } from "../Theme";
 import { Button, Loading, Spinner } from "../../components/Spinner";
 import WizardFooter from "./WizardFooter";
+import { reportTitle } from "../../reportName";
 import { STEP, STEPS, type StepKey as Step } from "../../steps";
 import { reportPath, workspacePath } from "../../paths";
 import { lostTouch, pollWhile } from "../../polling";
@@ -84,7 +85,7 @@ export default function ReportPage() {
     refetchInterval: pollWhile<VersionDetail>((d) => d?.status === "processing", 3000),
   });
   const v = version.data;
-  useBuildDoneNotice(v, report.data ? `${report.data.company_name}: ${report.data.period_label}` : "Your report");
+  useBuildDoneNotice(v, report.data ? report.data.report_type === "general" ? report.data.company_name : `${report.data.company_name}: ${report.data.period_label}` : "Your report");
   const blocked = !!v && (v.status === "validation_issues" || v.status === "failed");
   // Opened fresh: Step 1 until it's done, then Review. (The design was chosen at upload.)
   const defaultStep: Step = !v || verifying(v) || blocked ? "verify" : v.published_at ? "publish" : "review";
@@ -92,7 +93,12 @@ export default function ReportPage() {
   // it's where a report's design is changed after the upload (from Review), shown under Review.
   const askedStep = (stepInPath ?? null) as Page | null;
   const designing = askedStep === "design";
-  const step: Page = askedStep && (designing || STEP_ORDER.includes(askedStep as Step)) ? askedStep : defaultStep;
+  // Nothing to check (a document such as a portfolio or resume, or no figures at all) and nothing
+  // flagged: no figure-check step. The build's progress shows until it's done, then the preview
+  // with one Approve & publish button.
+  const quick = !!v && !blocked && (report.data?.report_type === "general" || v.headline?.figures === 0);
+  const resolved: Page = askedStep && (designing || STEP_ORDER.includes(askedStep as Step)) ? askedStep : defaultStep;
+  const step: Page = quick && resolved === "verify" && !verifying(v) ? "review" : resolved;
   // Where a step is: this report's address with the step, the version when it's an older one,
   // the item picked on the review list, and a tab when one is asked for.
   const stepAddress = (s: Page, tab?: string) => {
@@ -135,21 +141,25 @@ export default function ReportPage() {
     { key: "review", sub: `Design: ${DESIGN_SOURCE_LABEL[source] ?? DESIGN_SOURCE_LABEL.pdf}`, state: v?.published_at || (verifyDone && at > 1) ? "done" : "" },
     { key: "publish", sub: v?.is_live ? "Live" : r.live_version_id ? "Older version live" : "Not published", state: v?.is_live ? "done" : "" },
   ];
+  const shownSteps = quick ? steps.filter((s) => s.key !== "verify") : steps;
+  // (while a quick build runs, its progress shows under the preview's step)
+  const currentKey: Step = designing ? "review" : quick && step === "verify" ? "review" : (step as Step);
   const back = designing ? { label: STEP.review.title, onClick: () => go("review") }
+    : quick && at <= 1 ? undefined
     : at > 0 ? { label: STEP[STEP_ORDER[at - 1]].title, onClick: () => go(STEP_ORDER[at - 1]) } : undefined;
 
   return (
     <>
-      <p className="crumbs"><Link to={workspacePath(ws)}>Reports</Link> / {r.period_label}</p>
+      <p className="crumbs"><Link to={workspacePath(ws)}>Reports</Link> / {r.report_type === "general" ? r.company_name : r.period_label}</p>
       <div className="page-head">
         <div>
-          <h1>{r.period_label} {REPORT_TYPE_LABEL[r.report_type]}</h1>
-          <p className="muted small">{r.company_name}{r.currency !== "XXX" ? ` · ${r.currency}` : ""}{r.reporting_unit ? ` · ${r.reporting_unit}` : ""}{v?.page_count ? ` · ${v.page_count} pages` : ""}</p>
+          <h1>{reportTitle(r)}</h1>
+          <p className="muted small">{r.report_type === "general" ? REPORT_TYPE_LABEL.general : r.company_name}{r.currency !== "XXX" ? ` · ${r.currency}` : ""}{r.reporting_unit ? ` · ${r.reporting_unit}` : ""}{v?.page_count ? ` · ${v.page_count} pages` : ""}</p>
         </div>
         <div className="btn-row">
           {isAdmin && (
             <Button className="link danger-link small" type="button" busy={remove.isPending} busyLabel="Deleting" onClick={() => {
-              const name = `${r.period_label} ${REPORT_TYPE_LABEL[r.report_type]}`;
+              const name = reportTitle(r);
               const live = r.live_version_id ? " It will also come off your public site." : "";
               if (confirm(`Delete ${name}?${live} The audit log keeps a record of this.`)) remove.mutate();
             }}>
@@ -161,12 +171,12 @@ export default function ReportPage() {
       {deleteError && <p className="error" role="alert">{deleteError}</p>}
 
       <nav className="stepper" aria-label="Steps">
-        {steps.map((s, i) => {
-          const current = STEP_ORDER[at] === s.key;
+        {shownSteps.map((s, i) => {
+          const current = currentKey === s.key;
           const said = current ? "current step" : s.state === "done" ? "done" : s.state === "blocked" ? "needs attention" : "not started";
           return (
             <button key={s.key} className={`step ${current ? "active" : ""} ${s.state}`} onClick={() => go(s.key)} aria-current={current ? "step" : undefined}>
-              <span className={`step-n ${!current && !s.state && i > at ? "upcoming" : ""}`} aria-hidden>
+              <span className={`step-n ${!current && !s.state && i > shownSteps.findIndex((x) => x.key === currentKey) ? "upcoming" : ""}`} aria-hidden>
                 {s.state === "done" ? <IconCheck size={14} /> : s.state === "blocked" ? "!" : i + 1}
               </span>
               <span><span className="step-t">{STEP[s.key].title}</span><span className="sr-only"> ({said})</span><br /><span className="step-s">{s.sub}</span></span>
@@ -188,7 +198,7 @@ export default function ReportPage() {
       {v && <ApplyChangesBar tenantId={tenantId!} report={r} version={v} />}
       {v && step === "verify" && <VerifyStep tenantId={tenantId!} report={r} version={v} onContinue={() => go("review")} />}
       {v && step === "design" && <DesignStep tenantId={tenantId!} report={r} version={v} isAdmin={isAdmin} back={back} onDone={() => go("review")} />}
-      {v && step === "review" && <ReviewStep tenantId={tenantId!} report={r} version={v} back={back} isAdmin={isAdmin}
+      {v && step === "review" && <ReviewStep tenantId={tenantId!} report={r} version={v} back={back} isAdmin={isAdmin} quick={quick}
         onDesign={() => go("design")} onContinue={() => go("publish")} />}
       {v && step === "publish" && <PublishStep tenantId={tenantId!} report={r} version={v} isAdmin={isAdmin} back={back} onGo={go} />}
     </>
@@ -261,7 +271,7 @@ function DesignStep({ tenantId, report, version, isAdmin, back, onDone }: { tena
   );
 }
 
-function ReviewStep({ tenantId, report, version, back, isAdmin, onDesign, onContinue }: { tenantId: string; report: Report; version: VersionDetail; back: Back; isAdmin: boolean; onDesign: () => void; onContinue: () => void }) {
+function ReviewStep({ tenantId, report, version, back, isAdmin, quick, onDesign, onContinue }: { tenantId: string; report: Report; version: VersionDetail; back: Back; isAdmin: boolean; quick?: boolean; onDesign: () => void; onContinue: () => void }) {
   // Opens on the web page, or on the tab a link asked for (?tab=issues from Step 4's summary).
   const [params] = useSearchParams();
   const [tab, setTab] = useState<"page" | "issues" | "data">(() => {
@@ -274,9 +284,13 @@ function ReviewStep({ tenantId, report, version, back, isAdmin, onDesign, onCont
   const editCopy = useEditCopy(tenantId, report, setCopyErr);
   // A new design of the live page, its figures untouched: published from here, in one go.
   const direct = isAdmin && !!version.same_figures_as_live && version.status === "needs_review" && open === 0 && !version.disclaimer_problem;
+  // Nothing to check: approving here publishes, in one step (the click is the review).
+  const oneClick = !!quick && !direct && isAdmin && !version.published_at && !rebuilding && open === 0
+    && !!version.validated_current && !version.disclaimer_problem;
+  const noFigures = !!quick && !version.headline?.figures;
   const qc = useQueryClient();
   const publish = useMutation({
-    mutationFn: () => post(`/api/tenants/${tenantId}/reports/${report.id}/versions/${version.id}/publish`, { confirm_reviewed: false }),
+    mutationFn: () => post(`/api/tenants/${tenantId}/reports/${report.id}/versions/${version.id}/publish`, { confirm_reviewed: oneClick }),
     onSuccess: async () => {
       await Promise.all(["report", "version", "reports"].map((k) => qc.invalidateQueries({ queryKey: [k] })));
       onContinue();
@@ -288,8 +302,8 @@ function ReviewStep({ tenantId, report, version, back, isAdmin, onDesign, onCont
       <div className="toolbar" style={{ justifyContent: "space-between" }}>
         <div className="seg" role="tablist" aria-label="Review">
           <button className={tab === "page" ? "active" : ""} onClick={() => setTab("page")}>Web page</button>
-          <button className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")}>Checks & issues{open ? ` (${open})` : ""}</button>
-          <button className={tab === "data" ? "active" : ""} onClick={() => setTab("data")}>Extracted data</button>
+          {!noFigures && <button className={tab === "issues" ? "active" : ""} onClick={() => setTab("issues")}>Checks & issues{open ? ` (${open})` : ""}</button>}
+          {!noFigures && <button className={tab === "data" ? "active" : ""} onClick={() => setTab("data")}>Extracted data</button>}
         </div>
         <span className="btn-row">
           {isAdmin && version.published_at && version.schema_sha256 && <Button className="secondary small" busy={editCopy.isPending} busyLabel="Making a copy to edit"
@@ -306,9 +320,10 @@ function ReviewStep({ tenantId, report, version, back, isAdmin, onDesign, onCont
       {tab === "issues" && <ValidationTab tenantId={tenantId} report={report} version={version} />}
       {tab === "data" && <SchemaTab tenantId={tenantId} report={report} version={version} />}
       <WizardFooter back={back}
-        hint={direct ? "Only the design changed. The figures are the same as on your live page, so there's nothing to verify again." : tab === "page" ? `Check that headings, tables and key numbers match the PDF.${isAdmin && !version.published_at ? " To correct a number, click it on the page." : ""} Looks right? Continue to approve and publish.` : "When you're happy with the page, continue to approve and publish."}
+        hint={oneClick ? "Check the page above against your PDF. Looks right? Approving puts it live on your site." : direct ? "Only the design changed. The figures are the same as on your live page, so there's nothing to verify again." : tab === "page" ? `Check that headings, tables and key numbers match the PDF.${isAdmin && !version.published_at ? " To correct a number, click it on the page." : ""} Looks right? Continue to approve and publish.` : "When you're happy with the page, continue to approve and publish."}
         extra={direct && <button type="button" className="link" onClick={onContinue}>{STEP.publish.title}: see details</button>}
-        next={direct ? { label: "Publish new design", busy: publish.isPending, busyLabel: "Publishing", onClick: () => { setCopyErr(null); publish.mutate(); } } : {
+        next={oneClick ? { label: STEP.publish.title, busy: publish.isPending, busyLabel: "Publishing", onClick: () => { setCopyErr(null); publish.mutate(); } }
+          : direct ? { label: "Publish new design", busy: publish.isPending, busyLabel: "Publishing", onClick: () => { setCopyErr(null); publish.mutate(); } } : {
           label: `Next: ${STEP.publish.title} →`, onClick: onContinue,
           disabled: rebuilding || open > 0, waiting: rebuilding,
           reason: rebuilding ? undefined : `Resolve ${open} blocking figure${open === 1 ? "" : "s"} first (Checks & issues).`,

@@ -43,7 +43,7 @@ test("it states the trial's terms and the top-ups", () => {
 
 test("plans are told in pages and AI credits, a page being a page", () => {
   const t = text(server.render("/pricing"));
-  for (const s of ["Projects 15 a month", "Pages 450 a month", "Projects 60 a month", "Pages 1,800 a month", "7 days free", "500 AI credits a month", "2,000 AI credits a month", "a 50-page PDF uses 50", "What are AI credits?", "What a 30-page PDF uses"])
+  for (const s of ["Projects 15 a month", "Pages 450 a month", "Projects 60 a month", "Pages 1,800 a month", "3 days free", "500 AI credits a month", "2,000 AI credits a month", "a 50-page PDF uses 50", "What are AI credits?", "What a 30-page PDF uses"])
     assert.ok(t.includes(s), s);
   assert.ok(!/counts? for less/i.test(t), "no page counts for less than one");
 });

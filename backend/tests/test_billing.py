@@ -112,6 +112,18 @@ class FakeRazorpay:
                 return httpx.Response(404, json={"error": {"code": "BAD_REQUEST_ERROR", "description": "The id provided does not exist"}})
             self.tokens[m.group(1)] = [t for t in items if t["id"] != m.group(2)]
             return httpx.Response(200, json={"deleted": True})
+        if request.method == "POST" and path == "/plans":
+            assert body["period"] == "monthly" and body["interval"] == 1 and body["item"]["currency"] == "INR"
+            self.plans = getattr(self, "plans", 0) + 1
+            return httpx.Response(200, json={"id": _id("plan_"), "entity": "plan", "item": body["item"]})
+        if request.method == "POST" and path == "/subscriptions":
+            assert body["plan_id"].startswith("plan_") and isinstance(body["start_at"], int)
+            return httpx.Response(200, json={"id": _id("sub_"), "entity": "subscription", "status": "created",
+                                             "plan_id": body["plan_id"], "start_at": body["start_at"], "notes": body["notes"]})
+        m = re.fullmatch(r"/subscriptions/(sub_\w+)/cancel", path)
+        if m and request.method == "POST":
+            self.cancelled = [*getattr(self, "cancelled", []), (m.group(1), body["cancel_at_cycle_end"])]
+            return httpx.Response(200, json={"id": m.group(1), "entity": "subscription", "status": "cancelled"})
         raise AssertionError(f"unexpected Razorpay call {request.method} {path}")
 
 

@@ -111,16 +111,25 @@ def test_a_full_build_reads_with_v2_and_publishes(admin_client, v2_on, old_reade
     assert old_reader_calls == []
 
 
-def test_a_scanned_pdf_is_refused_as_soon_as_it_is_dropped(admin_client, v2_on, old_reader_calls):  # noqa: F811
-    """Not after the person has filled in its details, chosen a look and a design and started the
-    build, as it used to be; nothing is stored and no trial PDF is used."""
+def test_a_scanned_pdf_is_read_with_ocr_not_refused(admin_client, v2_on, old_reader_calls):  # noqa: F811
+    """A PDF whose pages are pictures (a phone scan) is taken: its pages are read with OCR when it
+    is built (app.v2.ocr_layer). Only on a server without Tesseract is it refused at once, before
+    the person fills in its details; nothing is stored then and no trial PDF is used."""
+    import shutil
     client, t, _ = admin_client
-    r = client.post(f"/api/tenants/{t.id}/reports/inspect",
-                    files={"file": ("scan.pdf", _scanned_pdf(2), "application/pdf")})
+    if shutil.which("tesseract"):
+        r = client.post(f"/api/tenants/{t.id}/reports/inspect",
+                        files={"file": ("scan.pdf", _scanned_pdf(2), "application/pdf")})
+        assert r.status_code == 200, r.text
+    real = shutil.which
+    shutil.which = lambda name, *a, **k: None if name == "tesseract" else real(name, *a, **k)
+    try:
+        r = client.post(f"/api/tenants/{t.id}/reports/inspect",
+                        files={"file": ("scan2.pdf", _scanned_pdf(3), "application/pdf")})
+    finally:
+        shutil.which = real
     assert r.status_code == 422 and r.json()["field"] == "file"
     assert r.json()["detail"].startswith("This PDF is a scan: its pages are pictures with no text in them")
-    with db.session(system_context()) as s:
-        assert s.scalar(text("SELECT count(*) FROM source_files WHERE tenant_id = :t"), {"t": t.id}) == 0
     # a PDF with real text on one page and scans on the rest is built (its scanned pages flagged)
     from tests.test_v2_pipeline import _scanned_after_text
     ok = client.post(f"/api/tenants/{t.id}/reports/inspect",
@@ -129,9 +138,12 @@ def test_a_scanned_pdf_is_refused_as_soon_as_it_is_dropped(admin_client, v2_on, 
     assert v2_on.requests == [] and old_reader_calls == []
 
 
-def test_a_scanned_pdf_stops_with_the_scan_message(admin_client, v2_on, old_reader_calls):  # noqa: F811
-    """Should one reach the build all the same (the one-step upload API), it still stops there."""
+def test_a_scan_ocr_reads_nothing_on_stops_with_a_plain_message(admin_client, v2_on, old_reader_calls, monkeypatch):  # noqa: F811
+    """A scan in which OCR finds no text at all (blank, blurred, handwritten) still stops at the
+    build, saying so, and no model call is paid for it."""
+    from app.v2 import ocr_layer
     from tests.test_v2_pipeline import META
+    monkeypatch.setattr(ocr_layer, "add_text_layer", lambda data, progress=None: (data, []))
     client, t, _ = admin_client
     r = client.post(f"/api/tenants/{t.id}/reports", files={"file": ("scan.pdf", _scanned_pdf(2), "application/pdf")},
                     data=META)
@@ -139,9 +151,7 @@ def test_a_scanned_pdf_stops_with_the_scan_message(admin_client, v2_on, old_read
     rid, vid = r.json()["report_id"], r.json()["version"]["id"]
     drain()
     v, why = _stopped(client, t, rid, vid)
-    assert v["status"] == "failed" and v["error"] == (
-        "This PDF is a scan: its pages are images with no text. Only PDFs with real text can be turned into a "
-        "web page for now.")
+    assert v["status"] == "failed" and v["error"].startswith("We couldn't read any text in this PDF, even with OCR")
     assert why["kind"] == "scanned" and "no text layer" in why["reason"]
     assert v2_on.requests == [] and old_reader_calls == []      # no model call is paid for a scan
 

@@ -523,6 +523,10 @@ def verify(ctx: Context, order_id: str, payment_id: str, signature: str) -> dict
         raise PaymentError(NOT_VERIFIED)
     if out.get("counted"):
         _note_method(order_id, payment_id)
+        with db.session(system_context()) as s:
+            row = s.execute(text(_ROW), {"o": order_id}).first()
+        if row is not None and row.kind == "plan":
+            _end_subscription_for(row)
     return {**out, **payment(ctx, order_id)}
 
 
@@ -702,6 +706,8 @@ def handle_webhook(raw_body: bytes, signature: str | None, event_id: str | None 
         order = (payload.get("order") or {}).get("entity") or {}
     except (ValueError, KeyError, TypeError, AttributeError):
         return {"ok": True, "handled": False}
+    if kind.startswith("subscription."):
+        return _subscription_webhook(kind, payload, event_id, raw_body)
     if kind not in WEBHOOK_EVENTS:
         return {"ok": True, "handled": False}
     eid = str(event_id)[:100] if event_id else "body:" + hashlib.sha256(raw_body).hexdigest()[:40]
@@ -749,7 +755,50 @@ def handle_webhook(raw_body: bytes, signature: str | None, event_id: str | None 
                      target_id=row.razorpay_order_id,
                      after={"event": kind, "event_id": eid, "payment_id": pid, "outcome": outcome,
                             **({"refund_id": object_id} if kind == "refund.processed" else {})})
+    if outcome == "counted" and row.kind == "plan":
+        _end_subscription_for(row)
     return {"ok": True, "handled": handled, "outcome": outcome, **({"duplicate": True} if outcome == "duplicate" else {})}
+
+
+def _end_subscription_for(row) -> None:
+    """A plan order (not a subscription charge) was paid: a card subscription must not charge on top."""
+    from app import card_trial
+    if str(row.razorpay_order_id).startswith("subpay_"):
+        return
+    with db.session(system_context()) as s:
+        sub = s.scalar(text("SELECT razorpay_subscription_id FROM payments WHERE id = :id"), {"id": row.id})
+    if not sub:
+        card_trial.end_for_plan_order(row.tenant_id)
+
+
+def _subscription_webhook(kind: str, payload: dict[str, Any], event_id: str | None, raw_body: bytes) -> dict[str, Any]:
+    """subscription.* events (app.card_trial), once per event id and once per kind and payment
+    (charged) or subscription (the others)."""
+    from app import card_trial
+    if kind not in card_trial.EVENTS:
+        return {"ok": True, "handled": False}
+    eid = str(event_id)[:100] if event_id else "body:" + hashlib.sha256(raw_body).hexdigest()[:40]
+    sub = ((payload.get("subscription") or {}).get("entity") or {}).get("id")
+    pay = ((payload.get("payment") or {}).get("entity") or {}).get("id")
+    object_id = str((pay if kind == "subscription.charged" else sub) or "")[:100] or None
+    with db.session(system_context()) as s:
+        first = s.execute(text("""INSERT INTO razorpay_events (event_id, event) VALUES (:e, :k)
+                                  ON CONFLICT (event_id) DO NOTHING RETURNING event_id"""), {"e": eid, "k": kind}).first()
+        seen = object_id and s.scalar(text("SELECT 1 FROM razorpay_events WHERE event = :k AND object_id = :o"),
+                                      {"k": kind, "o": object_id})
+        if first is None or seen:
+            return {"ok": True, "handled": False, "duplicate": True, "outcome": "duplicate"}
+        got = card_trial.handle_event(s, kind, payload)
+        if got is None:
+            return {"ok": True, "handled": False}
+        outcome, row = got
+        handled = "not counted" not in outcome
+        if handled and object_id:
+            s.execute(text("UPDATE razorpay_events SET object_id = :o WHERE event_id = :e"), {"o": object_id, "e": eid})
+        audit.record(s, system_context(), "tenant.subscription_webhook", tenant_id=row.tenant_id, target_type="subscription",
+                     target_id=row.razorpay_subscription_id,
+                     after={"event": kind, "event_id": eid, "payment_id": pay, "outcome": outcome})
+    return {"ok": True, "handled": handled, "outcome": outcome}
 
 
 # ------------------------------------------------------------------ 5. reconciliation
