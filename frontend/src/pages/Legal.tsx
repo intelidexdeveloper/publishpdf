@@ -126,10 +126,10 @@ function Privacy() {
       <p>Data is encrypted in transit, access is limited to staff who need it, and workspaces are kept separate from one another. You can protect your account with two-factor authentication. No system is perfectly secure; if a breach affects you, we will tell you and the authorities as the law requires.</p>
     </Section>
     <Section id="rights" title="7. Your rights">
-      <p>You may ask to see the personal data we hold about you, correct it, have it deleted, or withdraw consent you gave, and you may nominate someone to act for you. Many details can be changed in the dashboard's settings; for anything else write to <Mail />. We reply within 30 days.</p>
+      <p>You may ask to see the personal data we hold about you, correct it, have it deleted, or withdraw consent you gave, and you may nominate someone to act for you. Many details can be changed in the dashboard's settings; for anything else write to <Mail to={B.privacyEmail} />. We reply within 30 days.</p>
     </Section>
     <Section id="grievance" title="8. Grievance Officer">
-      <p>If you have a concern about how your data is handled, write to {B.grievanceOfficer.name}, who handles grievances, at <Mail to={B.grievanceOfficer.email} />, or by post at the address on our {to("contact")} page. We reply within {COMPLAINT_REPLY} and resolve complaints within 30 days. If you are not satisfied, you may complain to the Data Protection Board of India.</p>
+      <p>If you have a concern about how your data is handled, write to {B.grievanceOfficer.name}, who handles grievances, at <Mail to={B.privacyEmail} />, or by post at the address on our {to("contact")} page. We reply within {COMPLAINT_REPLY} and resolve complaints within 30 days. If you are not satisfied, you may complain to the Data Protection Board of India.</p>
     </Section>
     <Section id="children" title="9. Children">
       <p>{B.brand} is not meant for anyone under 18, and we do not knowingly collect their data.</p>
@@ -217,6 +217,7 @@ function Contact() {
         <span className="lp-mono">Support and billing</span>
         <p><Mail /></p>
         {B.phone && <p>{B.phone}</p>}
+        <p>Privacy and data requests: <Mail to={B.privacyEmail} /></p>
         <p className="lg-quiet">{B.hours}. We reply to email within 2 working days.</p>
       </div>
       <div className="lg-card">

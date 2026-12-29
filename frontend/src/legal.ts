@@ -10,6 +10,8 @@ export interface Business {
   /** Registered office, one line per entry. */
   address: string[];
   supportEmail: string;
+  /** Privacy questions and data requests (access, correction, deletion). */
+  privacyEmail: string;
   /** When someone answers, in the time zone named. */
   hours: string;
   /** The city whose courts the Terms name. */
@@ -29,12 +31,12 @@ export const BUSINESS: Business = {
   brand: "PublishPDF",
   website: "https://publishpdf.ai",
   address: ["Clover Highlands, NIBM Road, Khondhwa KH", "Pune, Maharashtra 411048", "India"],
-  /** Intelidex, the parent company, answers support for all its products. */
-  supportEmail: "support@intelidex.ai",
+  supportEmail: "support@publishpdf.ai",
+  privacyEmail: "privacy@publishpdf.ai",
   phone: "",
   hours: "Monday to Friday, 10:00 to 18:00 IST, except public holidays",
   jurisdiction: "Pune, Maharashtra",
-  grievanceOfficer: { name: "Intelidex Support", email: "support@intelidex.ai" },
+  grievanceOfficer: { name: "PublishPDF Support", email: "support@publishpdf.ai" },
   updated: "15 December 2026",
 };
 

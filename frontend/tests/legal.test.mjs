@@ -28,7 +28,9 @@ test("each policy page is prerendered with its heading, the company and a contac
     const html = server.render(p.path);
     assert.ok(html.includes('class="lp lg"'), p.path);
     assert.ok(html.includes(p.title), `${p.path}: heading`);
-    assert.ok(html.includes(`mailto:${legal.BUSINESS.supportEmail}`), `${p.path}: support email`);
+    // The privacy policy sends data requests to the privacy address; every other page to support.
+    const email = p.path === "/legal/privacy" ? legal.BUSINESS.privacyEmail : legal.BUSINESS.supportEmail;
+    assert.ok(html.includes(`mailto:${email}`), `${p.path}: contact email`);
     assert.equal(server.render(`${p.path}/`).includes(p.title), true, `${p.path}/ with a trailing slash`);
   }
   const contact = server.render("/contact");

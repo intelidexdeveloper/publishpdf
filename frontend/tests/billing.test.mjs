@@ -199,7 +199,7 @@ test("a card Razorpay refuses for its currency gets a plain reason, other failur
   assert.equal(failureReason({ error: { description: "Your payment was declined by the bank", reason: "payment_declined" } }),
     "Your payment was declined by the bank");
   assert.equal(failureReason(undefined), "");
-  assert.ok(CURRENCY_REFUSED.includes("rupees") && CURRENCY_REFUSED.includes("support@intelidex.ai"));
+  assert.ok(CURRENCY_REFUSED.includes("rupees") && CURRENCY_REFUSED.includes("support@publishpdf.ai"));
 });
 
 const traffic = (extra) => ({ limit: 50000, used: 12400, remaining: 37600, status: "ok", projected: 30000, usual_day: 400, busiest: { day: "2026-12-12", views: 5200, spike: true }, upgrade_to: null, ...extra });

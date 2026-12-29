@@ -54,7 +54,7 @@ export function isCurrencyRefusal(r: RazorpayFailure | null | undefined): boolea
 
 export const CURRENCY_REFUSED =
   "PublishPDF charges in Indian rupees, and Razorpay didn't accept this card for a rupee payment. Pay with a card " +
-  "issued in India, UPI or net banking, or write to support@intelidex.ai to pay from outside India.";
+  "issued in India, UPI or net banking, or write to support@publishpdf.ai to pay from outside India.";
 
 /** What to tell the client when Checkout reports a failed payment: Razorpay's reason, in plain words. */
 export function failureReason(r: RazorpayFailure | null | undefined): string {
