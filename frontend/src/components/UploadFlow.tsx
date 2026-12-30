@@ -15,9 +15,10 @@ import EditionPicture from "./EditionPicture";
 import { reportPath } from "../paths";
 import { useWorkspaceSlug } from "../workspace";
 
-// Word files are turned into a PDF on the server (app/convert.py), then built like any PDF.
+// Word files and pictures are turned into a PDF on the server (app/convert.py), then built like any PDF.
 const WORD_EXT = [".docx", ".doc", ".odt", ".rtf"];
-const ACCEPT = "application/pdf,.pdf,.docx,.doc,.odt,.rtf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword";
+const IMAGE_EXT = [".png", ".jpg", ".jpeg", ".webp"];
+const ACCEPT = "application/pdf,.pdf,.docx,.doc,.odt,.rtf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword,.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp";
 
 interface Inspected {
   source_file_id: string;
@@ -47,16 +48,18 @@ export function Dropzone({ tenantId, compact = false }: { tenantId: string; comp
   // The trial doesn't allow this upload: why, shown over the plans.
   const [upgrade, setUpgrade] = useState<string | null>(null);
   const [cardAsk, setCardAsk] = useState(false);
-  const [word, setWord] = useState(false);
+  // what was dropped, when it isn't a PDF: said while it's turned into pages
+  const [kind, setKind] = useState<"pdf" | "word" | "image">("pdf");
 
   async function handle(file: File | undefined) {
     if (!file) return;
     const lower = file.name.toLowerCase();
-    if (!lower.endsWith(".pdf") && file.type !== "application/pdf" && !WORD_EXT.some((x) => lower.endsWith(x))) {
-      setError("That isn't a PDF or a Word file. Upload a PDF, or a Word document (.docx).");
+    const isImage = IMAGE_EXT.some((x) => lower.endsWith(x)) || ["image/png", "image/jpeg", "image/webp"].includes(file.type);
+    if (!lower.endsWith(".pdf") && file.type !== "application/pdf" && !WORD_EXT.some((x) => lower.endsWith(x)) && !isImage) {
+      setError("That isn't a PDF, a Word file or an image. Upload a PDF, a Word document (.docx), or a PNG, JPEG or WebP image.");
       return;
     }
-    setWord(!lower.endsWith(".pdf") && file.type !== "application/pdf");
+    setKind(lower.endsWith(".pdf") || file.type === "application/pdf" ? "pdf" : isImage ? "image" : "word");
     setBusy(true);
     setError(null);
     try {
@@ -103,15 +106,16 @@ export function Dropzone({ tenantId, compact = false }: { tenantId: string; comp
     <>
       <label className={`dropzone ${over ? "over" : ""} ${busy ? "busy" : ""}`} style={compact ? { padding: "22px 18px" } : undefined} aria-busy={busy || undefined}
         onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={onDrop}>
-        <input type="file" accept={ACCEPT} disabled={busy} onChange={(e) => handle(e.target.files?.[0])} aria-label="Upload a PDF or Word file" />
+        <input type="file" accept={ACCEPT} disabled={busy} onChange={(e) => handle(e.target.files?.[0])} aria-label="Upload a PDF, Word file or image" />
         <div className="dz-icon">{busy ? <Spinner size={22} label={progress !== null ? "Uploading" : "Reading your PDF"} /> : <IconUpload />}</div>
-        <p className="dz-title">{busy ? (progress !== null ? `Uploading your ${word ? "file" : "PDF"}: ${progress}%` : word ? "Turning your Word file into pages" : "Reading your PDF")
-          : "Drop a PDF or Word file here, or click to choose"}</p>
+        <p className="dz-title">{busy ? (progress !== null ? `Uploading your ${kind === "pdf" ? "PDF" : "file"}: ${progress}%` : kind === "word" ? "Turning your Word file into pages"
+            : kind === "image" ? "Turning your image into a page" : "Reading your PDF")
+          : "Drop a PDF, Word file or image here, or click to choose"}</p>
         {busy ? (
           <div className={`progress dz-progress ${progress === null ? "indeterminate" : ""}`} role="progressbar" aria-label="Upload progress"
             aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress ?? undefined}><span style={{ width: `${progress ?? 35}%` }} /></div>
         ) : (
-          <p className="muted small" style={{ margin: 0 }}>Manuals, resumes, brochures, letters, decks and reports, up to 100+ pages. Scanned PDFs and pages that are pictures are read with OCR.</p>
+          <p className="muted small" style={{ margin: 0 }}>Manuals, resumes, brochures, letters, decks and reports, up to 100+ pages. Word files (.docx) and images (PNG, JPEG, WebP) work too. Scans and pictures are read with OCR.</p>
         )}
         {error && <p className="error" style={{ marginTop: 10 }}>{error}</p>}
       </label>
@@ -126,7 +130,12 @@ type Estimate = { seconds: number; minutes: number; label: string };
 type Edition = "web" | "exact";
 type DesignChoice = "pdf" | "website" | "saved";
 type Swatch = { colors?: Record<string, string> | null; typography?: Record<string, string> | null } | null;
-const POPUPS = ["Details", "Look", "Design", "Start"] as const;
+// The Look pop-up (Exact PDF look or Web page, and the AI build option) is hidden for now:
+// every upload is built in the exact PDF look, with AI. Set true to ask again.
+const SHOW_LOOK = false;
+type Popup = "Details" | "Look" | "Design" | "Start";
+const POPUPS: readonly Popup[] = SHOW_LOOK ? ["Details", "Look", "Design", "Start"] : ["Details", "Design", "Start"];
+const AT = (p: Popup) => POPUPS.indexOf(p);   // -1: a pop-up that isn't shown
 
 /** The upload's pop-ups, one after another: the report's details, how the page looks, its
  *  design, then how long it takes and Start. Everything is asked before anything is built,
@@ -137,7 +146,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
   const ws = useWorkspaceSlug();
   const qc = useQueryClient();
   // A document (portfolio, resume, manual…) whose name the PDF gave has nothing to ask on
-  // Details: it opens on Look, and Back still reaches Details to change the name or type.
+  // Details: it opens on the next pop-up, and Back still reaches Details to change the name or type.
   const [at, setAt] = useState(d.report_type === "general" && d.company_name ? 1 : 0);
   const [company, setCompany] = useState(d.company_name ?? "");
   // Anything the PDF doesn't give starts blank for the person to fill in. A default (this
@@ -155,7 +164,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
     ?? bo?.options.find((o) => o.available)?.mode ?? "full";
   const [mode, setMode] = useState<BuildMode>(firstAvailable(bo?.default));
   const [landing, setLanding] = useState(false);
-  const [edition, setEdition] = useState<Edition>(bo?.editions?.default ?? "exact");
+  const [edition, setEdition] = useState<Edition>(SHOW_LOOK ? bo?.editions?.default ?? "exact" : "exact");
   const [design, setDesign] = useState<DesignChoice>("pdf");
   const [siteUrl, setSiteUrl] = useState("");
   const [siteTheme, setSiteTheme] = useState<Record<string, unknown> | null>(null);
@@ -231,7 +240,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
   const detailsOk = !!company.trim() && !!type && (general || (!!fy.trim() && !fyCheck?.error && (type === "annual_report" || !!period)
     && !!currency.trim() && !curError && !!unit.trim() && !unitErr));
   const designOk = design !== "website" || !!siteTheme;
-  const canNext = at === 0 ? detailsOk : at === 2 ? designOk : true;
+  const canNext = at === AT("Details") ? detailsOk : at === AT("Design") ? designOk : true;
 
   async function start() {
     setBusy(true);
@@ -282,12 +291,13 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
   const Tag = ({ k }: { k: string }) => (found(k) && conf[k] !== "low" && conf[k] !== "medium"
     ? <span className="detected"><IconCheck size={12} /> detected</span>
     : null);
-  const heads: [string, string][] = [
-    ["Check the details", `${data.filename} · ${data.page_count} pages · ${formatSize(data.size_bytes)}. We filled these in from the PDF.`],
-    ["How should the page look?", "Choose how your PDF appears on the web."],
-    ["Choose a design", "The page is built once, in this design. You can change it later."],
-    ["Ready to start", "Everything is set. Here's how long it will take."],
-  ];
+  const allHeads: Record<Popup, [string, string]> = {
+    Details: ["Check the details", `${data.filename} · ${data.page_count} pages · ${formatSize(data.size_bytes)}. We filled these in from the PDF.`],
+    Look: ["How should the page look?", "Choose how your PDF appears on the web."],
+    Design: ["Choose a design", "The page is built once, in this design. You can change it later."],
+    Start: ["Ready to start", "Everything is set. Here's how long it will take."],
+  };
+  const heads = POPUPS.map((p) => allHeads[p]);
   const editionOpts: { key: Edition; title: string; description: string }[] = bo?.editions?.options ?? [
     { key: "exact", title: "Exact PDF look", description: "Every page looks exactly as printed." },
     { key: "web", title: "Web page", description: "Rebuilt as a readable web page." },
@@ -367,7 +377,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
             </fieldset>
           )}
         </>}
-        {at === 1 && <>
+        {at === AT("Look") && <>
           <fieldset className="build-picker">
             <legend>What should the page look like?</legend>
             <div className="build-options" role="radiogroup">
@@ -385,7 +395,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
           {bo && <BuildModePicker data={bo} value={mode} onChange={setMode} usage={data.credit_estimate} />}
           {bo && edition === "web" && <LandingOption data={bo} value={landing} onChange={setLanding} />}
         </>}
-        {at === 2 && (
+        {at === AT("Design") && (
           <div className="design-choices" role="radiogroup" aria-label="Design">
             {(["pdf", "website", "saved"] as DesignChoice[]).filter((k) => k !== "saved" || !!designs?.saved?.colors).map((k) => {
               const sw = k === "pdf" ? designs?.pdf : k === "saved" ? designs?.saved : siteSwatch;
@@ -415,7 +425,7 @@ function ConfirmModal({ tenantId, data, onClose }: { tenantId: string; data: Ins
             })}
           </div>
         )}
-        {at === 3 && (
+        {at === AT("Start") && (
           <div className="stack">
             <div className="ready-row">
               <div className="ready-time">

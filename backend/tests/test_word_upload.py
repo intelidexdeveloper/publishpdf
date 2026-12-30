@@ -70,5 +70,59 @@ def test_the_upload_form_takes_a_word_file(admin_client):
 
 def test_the_upload_form_refuses_other_files_plainly(admin_client):
     client, t, _ = admin_client
-    r = client.post(f"/api/tenants/{t.id}/reports/inspect", files={"file": ("photo.png", b"\x89PNG\r\n", "image/png")})
+    r = client.post(f"/api/tenants/{t.id}/reports/inspect", files={"file": ("notes.txt", b"just some text", "text/plain")})
     assert r.status_code >= 400
+    # a file that says it's a picture but isn't one
+    r = client.post(f"/api/tenants/{t.id}/reports/inspect", files={"file": ("photo.png", b"\x89PNG\r\n\x1a\nbroken", "image/png")})
+    assert r.status_code == 422 and "couldn't open this image" in r.text
+
+
+# ------------------------------------------------------------------ pictures
+
+def _picture(fmt: str, size=(1200, 1600), mode="RGB", exif_turned=False) -> bytes:
+    import io
+    from PIL import Image, ImageDraw
+    im = Image.new(mode, size, "white" if mode != "RGBA" else (255, 255, 255, 0))
+    ImageDraw.Draw(im).rectangle((100, 100, 600, 300), fill="black")
+    out = io.BytesIO()
+    kw = {}
+    if exif_turned:
+        ex = Image.Exif()
+        ex[0x0112] = 6          # "turn 90° to view": a phone held upright
+        kw["exif"] = ex
+    im.save(out, fmt, **kw)
+    return out.getvalue()
+
+
+def test_a_picture_becomes_a_one_page_pdf_its_own_size():
+    import pymupdf
+    for fmt in ("PNG", "JPEG", "WEBP"):
+        data = _picture(fmt)
+        assert convert.is_image(data, f"poster.{fmt.lower()}") and not convert.is_word(data, f"poster.{fmt.lower()}")
+        with pymupdf.open(stream=convert.image_to_pdf(data), filetype="pdf") as doc:
+            assert doc.page_count == 1
+            r = doc[0].rect
+            assert round(r.width) == round(1200 * 72 / convert.IMAGE_DPI) and round(r.height) == round(1600 * 72 / convert.IMAGE_DPI)
+            assert doc[0].get_images()
+
+
+def test_a_phone_photo_is_turned_the_way_it_was_held():
+    import pymupdf
+    with pymupdf.open(stream=convert.image_to_pdf(_picture("JPEG", (1600, 1200), exif_turned=True)), filetype="pdf") as doc:
+        assert doc[0].rect.height > doc[0].rect.width          # upright, as taken
+
+
+def test_a_see_through_picture_and_a_huge_photo_both_work():
+    import pymupdf
+    with pymupdf.open(stream=convert.image_to_pdf(_picture("PNG", mode="RGBA")), filetype="pdf") as doc:
+        assert doc.page_count == 1
+    with pymupdf.open(stream=convert.image_to_pdf(_picture("JPEG", (8000, 6000))), filetype="pdf") as doc:
+        assert round(doc[0].rect.width) == round(convert.IMAGE_MAX_SIDE * 72 / convert.IMAGE_DPI)
+
+
+def test_the_upload_form_takes_a_picture(admin_client):
+    client, t, _ = admin_client
+    r = client.post(f"/api/tenants/{t.id}/reports/inspect", files={"file": ("Summer menu.webp", _picture("WEBP"), "image/webp")})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["filename"] == "Summer menu.pdf" and body["page_count"] == 1

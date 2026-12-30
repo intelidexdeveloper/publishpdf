@@ -7,7 +7,12 @@ and from there it is built like any other PDF.
   lists, tables, links and pictures) and PyMuPDF lays that out as A4 pages. The look is simpler,
   the structure the same.
 
-Only Word's own formats are accepted; anything else is refused with a plain message.
+Pictures in: a PNG, JPEG or WebP image (a poster, a phone photo of a page, a screenshot) becomes
+a one-page PDF of that picture, turned the right way up and the size it prints at. Its words are
+read with OCR when it is built (app.v2.ocr_layer), as for any scanned page, so they can be
+selected and searched on the web page.
+
+Only Word's own formats and those pictures are accepted; anything else is refused with a plain message.
 """
 
 from __future__ import annotations
@@ -25,7 +30,12 @@ log = logging.getLogger(__name__)
 WORD_EXTENSIONS = (".docx", ".doc", ".odt", ".rtf")
 TIMEOUT = 120                     # seconds for LibreOffice to convert one file
 
-NOT_WORD = "That isn't a PDF or a Word file. Upload a PDF, or a Word document (.docx)."
+IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
+IMAGE_DPI = 150                   # a picture's pixels per inch on its PDF page (its printed size)
+IMAGE_MAX_SIDE = 4000             # a larger photo is scaled down to this many pixels on its long side
+
+NOT_WORD = "That isn't a PDF, a Word file or an image. Upload a PDF, a Word document (.docx), or a PNG, JPEG or WebP image."
+NOT_IMAGE = "We couldn't open this image. Save it again as PNG or JPEG and upload that."
 NOT_READ = ("We couldn't read this Word file. Open it in Word and save it again as .docx, or "
             "export it as a PDF and upload that.")
 OLD_WORD = ("This is an older Word file (.doc). Open it in Word and save it as .docx, or export it "
@@ -52,6 +62,45 @@ def is_word(data: bytes, filename: str | None) -> bool:
         except zipfile.BadZipFile:
             return False
     return False
+
+
+def is_image(data: bytes, filename: str | None) -> bool:
+    """A PNG, JPEG or WebP picture, by its content (or, failing that, its name)."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n" or data[:3] == b"\xff\xd8\xff" or (data[:4] == b"RIFF" and data[8:12] == b"WEBP"):
+        return True
+    return (filename or "").lower().endswith(IMAGE_EXTENSIONS)
+
+
+def image_to_pdf(data: bytes) -> bytes:
+    """The picture as a one-page PDF: turned the way the camera says it was held, the page the
+    size the picture prints at (IMAGE_DPI), a very large photo scaled down (IMAGE_MAX_SIDE)."""
+    from PIL import Image, ImageOps
+    import pymupdf
+    try:
+        with Image.open(io.BytesIO(data)) as im:
+            im.load()
+            im = ImageOps.exif_transpose(im)
+            if im.mode not in ("RGB", "L"):
+                # (a see-through background is printed on white, as on paper)
+                rgba = im.convert("RGBA")
+                bg = Image.new("RGB", rgba.size, "white")
+                bg.paste(rgba, mask=rgba.split()[-1])
+                im = bg
+            if max(im.size) > IMAGE_MAX_SIDE:
+                im.thumbnail((IMAGE_MAX_SIDE, IMAGE_MAX_SIDE))
+            w, h = im.size
+            out = io.BytesIO()
+            # (a photo stays a JPEG; a drawing or screenshot stays sharp as PNG)
+            fmt = "JPEG" if (data[:3] == b"\xff\xd8\xff") else "PNG"
+            im.save(out, fmt, **({"quality": 92} if fmt == "JPEG" else {"optimize": True}))
+    except Exception as e:  # noqa: BLE001 - not a picture Pillow can open
+        raise ConvertError(NOT_IMAGE) from e
+    doc = pymupdf.open()
+    page = doc.new_page(width=w * 72 / IMAGE_DPI, height=h * 72 / IMAGE_DPI)
+    page.insert_image(page.rect, stream=out.getvalue())
+    pdf = doc.tobytes(garbage=3, deflate=True)
+    doc.close()
+    return pdf
 
 
 def pdf_name(filename: str | None) -> str:

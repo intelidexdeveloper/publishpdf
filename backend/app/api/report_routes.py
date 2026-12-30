@@ -238,11 +238,16 @@ SCANNED_PDF = ("This PDF is a scan: its pages are pictures with no text in them,
 
 
 def _word_to_pdf(data: bytes, name: str) -> tuple[bytes, str]:
-    """A Word file (.docx and the like) becomes a PDF here, and is built like any other PDF."""
+    """A Word file (.docx and the like) or a picture (PNG, JPEG, WebP) becomes a PDF here, and
+    is built like any other PDF (a picture's words are read with OCR: app.convert)."""
     from app import convert
-    if convert.is_pdf(data) or not convert.is_word(data, name):
+    if convert.is_pdf(data):
         return data, name
     try:
+        if convert.is_image(data, name):
+            return convert.image_to_pdf(data), convert.pdf_name(name)
+        if not convert.is_word(data, name):
+            return data, name
         return convert.to_pdf(data, name), convert.pdf_name(name)
     except convert.ConvertError as e:
         raise ReportError(str(e), 422) from e
