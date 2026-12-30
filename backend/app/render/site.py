@@ -1879,6 +1879,9 @@ WEB_CSS = """
 .rf-vis-t{position:absolute;inset:0}
 .rf-vis-t h4,.rf-vis-t ul,.rf-vis-t li{all:unset}
 .part .wh{display:contents;margin:0;font:inherit}
+.ocr-layer{display:contents}
+.ocr-layer .w{color:transparent!important;-webkit-text-fill-color:transparent}
+.ocr-layer .w::selection{background:color-mix(in srgb,var(--c-primary,#2563eb) 30%,transparent)}
 .rf-vis .w,.part .w{position:absolute;margin:0;left:calc(var(--x)*1%);top:calc(var(--y)*1%);font-size:calc(var(--s)*1cqw);line-height:1;white-space:pre;
   word-spacing:calc(var(--ws,0)*1em);transform-origin:0 0;transform:scaleX(var(--k,1));color:#000;font-kerning:normal}
 .part{position:relative;width:100%;aspect-ratio:var(--pw)/var(--ph);container-type:inline-size;overflow:hidden;background:#fff}

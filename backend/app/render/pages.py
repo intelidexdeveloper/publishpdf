@@ -211,8 +211,10 @@ def without_unseen(page: pymupdf.Page, raw: dict) -> dict:
     return raw
 
 
-def page_pieces(page: pymupdf.Page, schema: dict, page_no: int) -> list[Piece]:
-    """The page's text as positioned pieces, in the PDF's reading order."""
+def page_pieces(page: pymupdf.Page, schema: dict, page_no: int, *, invisible: bool = False) -> list[Piece]:
+    """The page's text as positioned pieces, in the PDF's reading order. `invisible`: also the
+    words nobody sees, for a page that is a picture with an OCR text layer under it (app.v2.
+    ocr_layer): those words are the page's text, laid over the picture unseen but selectable."""
     figs = _figure_index(schema, page_no)
     raw = read_as_drawn(page, page.get_text("rawdict", flags=pymupdf.TEXT_PRESERVE_WHITESPACE | pymupdf.TEXT_MEDIABOX_CLIP))
     # a font whose program doesn't flag it bold can still declare it (its descriptor's weight):
@@ -255,7 +257,7 @@ def page_pieces(page: pymupdf.Page, schema: dict, page_no: int) -> list[Piece]:
                 marks_only = all(direction_mark(ch["c"]) or ch["c"].isspace() for ch in span["chars"]) \
                     and any(direction_mark(ch["c"]) for ch in span["chars"])
                 # (and so is a span read wholly as the signs its font draws on other keys: "₹")
-                if span["size"] < MIN_PT or span.get("alpha", 255) == 0 or (span["font"] in symbols and not marks_only
+                if span["size"] < MIN_PT or (span.get("alpha", 255) == 0 and not invisible) or (span["font"] in symbols and not marks_only
                                                                             and not span.get("signs")) \
                         or (span["font"] in lone and span.get("unread") and not marks_only):
                     continue
@@ -1130,9 +1132,15 @@ def _build_page(n: int) -> dict:
     heads = (schema.get("headings") or {}).get(n) or (schema.get("headings") or {}).get(str(n))
     page = doc[n - 1]
     W = page.rect.width
-    ocr = _W["methods"].get(n) == "ocr"
-    pieces = [] if ocr else _merge_adjacent(page_pieces(page, schema, n))
+    # (in the exact look, a page whose only words are unseen is a picture over its OCR search layer
+    # too, however the reader filed it: app.v2.ocr_layer leaves its words that way)
+    ocr = _W["methods"].get(n) == "ocr" or bool(_W.get("whole") and search_layer_only(page))
+    # A page read by OCR is its picture, with the words read off it laid over it unseen (.ocr-layer):
+    # searchable, selectable and read aloud, as a scanner app leaves a scan. (Without them the page
+    # was a picture alone: nothing to find, and every word "missing" from the web page.)
+    # (the exact edition only: the web edition sets an OCR'd page's text from its reading instead)
     whole = _W.get("whole")
+    pieces = [] if ocr and not whole else _merge_adjacent(page_pieces(page, schema, n, invisible=ocr))
     # (the whole page: a contents page is drawn as printed too, its entries kept for the chapters)
     menu = contents_from_links(page, pieces, figures) if not ocr and contents_page(page) else None
     if menu is not None and not whole:
@@ -1171,14 +1179,36 @@ def _build_page(n: int) -> dict:
         # (in reading order, row by row: a cut-out of a diagram reads as it is laid out, not in
         # the order its words were written into the file; a drawing whose words are the page's
         # text reads them as the page does, text_order)
-        ov = pieces_html(in_text_order(own, text_order(schema, n, (x0, y0, x1, y1))) if bid in drawings
+        ov = _ocr_wrap(pieces_html(in_text_order(own, text_order(schema, n, (x0, y0, x1, y1))) if bid in drawings
                          else overlay_order(own),
-                         lambda p: piece_html(p, rw, rh, figures, y0, x0))
+                         lambda p: piece_html(p, rw, rh, figures, y0, x0)), ocr)
         vis[bid] = {"w": rw, "h": rh, "img_w": _n(W / rw * 100), "left": _n((x0) / rw * 100),
                     "top": _n((y0 - c0) / rh * 100), "html": ov, "box": (x0, y0, x1, y1)}
     return {"n": n, "kind": "part", "W": W, "c0": c0, "c1": c1, "webp": webp(crop), "pdf_page": printed, "bg_w": crop.width,
-            "bg_h": crop.height, "body": pieces_html(inside, lambda p: piece_html(p, W, H, figures, c0), heads), "ocr": ocr,
+            "bg_h": crop.height, "body": _ocr_wrap(pieces_html(inside, lambda p: piece_html(p, W, H, figures, c0), heads), ocr),
+            "ocr": ocr,
             "vis": vis, **({"menu": menu} if menu else {})}
+
+
+def search_layer_only(page: pymupdf.Page) -> bool:
+    """The page's words are all unseen (a scan with an OCR search layer under its picture), and
+    there are some."""
+    seen = unseen = 0
+    for b in page.get_text("dict", flags=pymupdf.TEXTFLAGS_TEXT)["blocks"]:
+        for ln in b.get("lines", []):
+            for sp in ln["spans"]:
+                if not sp["text"].strip():
+                    continue
+                if sp.get("alpha", 255) == 0:
+                    unseen += 1
+                else:
+                    seen += 1
+    return unseen >= 3 and seen == 0
+
+
+def _ocr_wrap(body: str, ocr: bool) -> str:
+    """An OCR'd page's words, laid over its picture unseen (site.py's .ocr-layer)."""
+    return f'<div class="ocr-layer">{body}</div>' if ocr and body else body
 
 
 def text_order(schema: dict, n: int, box: tuple) -> list[tuple]:

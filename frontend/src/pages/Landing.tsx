@@ -589,7 +589,7 @@ export default function Landing() {
           <div><strong>~5 s</strong><span>for a 20-page PDF to become a page</span></div>
           <div><strong>~3 min</strong><span>for a 404-page annual report</span></div>
           <div><strong>0</strong><span>downloads: readers just open the link</span></div>
-          <div><strong>{TRIAL.days} days</strong><span>free to try, no card needed</span></div>
+          <div><strong>{TRIAL.days} days</strong><span>free to try, no charge until it ends</span></div>
           <p className="lp-stats-note">Times measured in our own test runs.</p>
         </section>
 
@@ -632,7 +632,7 @@ export default function Landing() {
         <section className="lp-final" data-reveal>
           <Eyebrow>Start with your next PDF</Eyebrow>
           <H>Turn any PDF into a page you can share</H>
-          <p>Upload a PDF and get a link in minutes. {TRIAL.days}-day free trial, no card needed.</p>
+          <p>Upload a PDF and get a link in minutes. {TRIAL.days}-day free trial, no charge until it ends.</p>
           <div className="lp-cta center-cta">
             <Link className="button primary lg" to="/login">Start free trial <span aria-hidden>→</span></Link>
             <Link className="button secondary lg" to="/pricing">See pricing</Link>

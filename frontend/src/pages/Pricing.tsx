@@ -130,7 +130,7 @@ export default function Pricing() {
               {p.usd && p.inr ? (<>
                 {billing === "yearly" && <p className="pr-deal" key="deal">2 months free · save {usdPrice(p.usd * (12 - YEAR_BILLED_MONTHS))} a year</p>}
                 <p className="pr-usd"><Tween value={periodPrice(p.inr, billing)} format={inrPrice} /> / {per} in India</p>
-              </>) : <p className="pr-usd">{p.usd === 0 ? `For ${TRIAL.days} days, no card needed` : "Priced for your allowance"}</p>}
+              </>) : <p className="pr-usd">{p.usd === 0 ? `For ${TRIAL.days} days, no charge until it ends` : "Priced for your allowance"}</p>}
               <PlanLimits plan={p} kind="pr" animate />
               <ul>{p.features.map((f, k) => <li key={f} style={{ ["--k" as string]: k }}><IconCheckCircle size={16} />{f}</li>)}</ul>
               <Link className={`button ${p.popular || p.key === "free" ? "primary" : "secondary"} lg`} to="/login">{p.cta}</Link>
@@ -141,7 +141,7 @@ export default function Pricing() {
         <section className="lp-section pr-trial" aria-labelledby="pr-trial-h">
           <div className="lp-head"><p className="lp-kicker">The free trial</p><h2 id="pr-trial-h">See your own PDF as a page first<span className="dot">.</span></h2></div>
           <ol className="pr-steps" data-reveal>
-            <li><strong>{TRIAL.days} days, no card</strong><span>Sign up with your email and upload right away.</span></li>
+            <li><strong>{TRIAL.days} days free</strong><span>Sign up with your email and add a card. Nothing is charged until the trial ends, and you can cancel before then.</span></li>
             <li><strong>{TRIAL.dailyPdfs} projects a day, {TRIAL.pages} pages each</strong><span>The first {TRIAL.pages} pages are converted and checked. Later pages are shown blurred.</span></li>
             <li><strong>Upgrade when you're ready</strong><span>When the trial ends or you need more, choose a plan and every page is converted.</span></li>
           </ol>

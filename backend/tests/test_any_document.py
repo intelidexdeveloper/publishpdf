@@ -176,3 +176,95 @@ def test_a_stalled_drawing_pool_hands_the_rest_to_this_process(monkeypatch):
                                  progress=lambda a, b: seen.append((a, b)), whole=True)
     assert [p["n"] for p in parts] == list(range(1, 13))
     assert seen[-1] == (12, 12)
+
+
+def test_a_paper_with_a_results_section_and_a_cost_column_is_no_quarterly_report():
+    import io
+
+    import pymupdf
+
+    from app.extraction.detect import detect_metadata
+    story = pymupdf.Story(html="<h1>Soil Moisture Sensing with Low-Cost Capacitive Probes</h1><h2>Method</h2>"
+                               "<table><tr><th>Probe</th><th>Cost (USD)</th></tr><tr><td>A</td><td>4</td></tr></table>"
+                               "<h2>3. Results</h2><p>The probes tracked the reference within two percent.</p>")
+    buf = io.BytesIO()
+    w = pymupdf.DocumentWriter(buf)
+    more = True
+    while more:
+        dev = w.begin_page(pymupdf.paper_rect("a4"))
+        more, _ = story.place(pymupdf.Rect(50, 50, 545, 790))
+        story.draw(dev)
+        w.end_page()
+    w.close()
+    d = detect_metadata(buf.getvalue())
+    assert d["report_type"] == "general"
+    assert d.get("company_name") != "Soil"           # the title's first word is no name
+
+
+def test_an_ocr_page_in_the_exact_look_carries_its_words_unseen():
+    import pymupdf
+
+    from app.render import pages as P
+    from app.v2.ocr_layer import _tesseract as tesseract, add_text_layer
+    if not tesseract():
+        pytest.skip("no tesseract here")
+    src = pymupdf.open()
+    p = src.new_page()
+    p.insert_text((72, 120), "NOTICE OF ANNUAL GENERAL MEETING", fontsize=20)
+    scan = pymupdf.open()
+    sp = scan.new_page(width=p.rect.width, height=p.rect.height)
+    sp.insert_image(sp.rect, pixmap=p.get_pixmap(dpi=150))
+    ocr, pages = add_text_layer(scan.tobytes())
+    assert pages == [1]
+    parts, _, _ = P.render_pages({"figures": {}, "headings": {}, "sections": []}, ocr, page_methods={1: "ocr"}, whole=True)
+    html = parts[0]["html"]
+    assert html.startswith('<div class="ocr-layer">') and "MEETING" in html.upper()
+
+
+def test_the_header_name_is_labelled_as_the_report_name():
+    from pathlib import Path
+    base = (Path(__file__).parents[1] / "app/render/templates/base.html").read_text()
+    assert '<span class="brand-name" data-meta="company">' in base     # "AirPure 300" is no stray number
+
+
+def test_a_scan_filed_as_a_text_page_still_shows_its_ocr_words_in_the_exact_look():
+    # (the reader reads an OCR search layer like any text layer, so the page isn't marked "ocr")
+    import pymupdf
+
+    from app.render import pages as P
+    from app.v2.ocr_layer import _tesseract as tesseract, add_text_layer
+    if not tesseract():
+        pytest.skip("no tesseract here")
+    src = pymupdf.open()
+    p = src.new_page()
+    p.insert_text((72, 120), "AGENDA FOR THE MEETING", fontsize=20)
+    scan = pymupdf.open()
+    sp = scan.new_page(width=p.rect.width, height=p.rect.height)
+    sp.insert_image(sp.rect, pixmap=p.get_pixmap(dpi=150))
+    ocr, _ = add_text_layer(scan.tobytes())
+    assert P.search_layer_only(pymupdf.open(stream=ocr, filetype="pdf")[0])
+    parts, _, _ = P.render_pages({"figures": {}, "headings": {}, "sections": []}, ocr, page_methods={1: "text_layer"}, whole=True)
+    assert '<div class="ocr-layer">' in parts[0]["html"] and "AGENDA" in parts[0]["html"].upper()
+
+
+def test_a_few_ocr_words_missing_from_a_picture_page_are_a_note_not_a_block():
+    import pymupdf
+
+    from app.v2.build import picture_pages_noted
+    from app.v2.ocr_layer import _tesseract as tesseract, add_text_layer
+    from app.validation import Issue
+    if not tesseract():
+        pytest.skip("no tesseract here")
+    src = pymupdf.open()
+    p = src.new_page()
+    p.insert_text((72, 120), "PRESS COVERAGE PLAN FOR THE LAUNCH", fontsize=20)
+    scan = pymupdf.open()
+    sp = scan.new_page(width=p.rect.width, height=p.rect.height)
+    sp.insert_image(sp.rect, pixmap=p.get_pixmap(dpi=150))
+    ocr, _ = add_text_layer(scan.tobytes())
+    few = Issue("completeness", "blocking", "Page 1: 1 of its 40 words aren't on the web page", page=1, expected="40", actual="39")
+    most = Issue("completeness", "blocking", "Page 1: 40 of its 40 words aren't on the web page", page=1, expected="40", actual="0")
+    out = picture_pages_noted([few, most], ocr)
+    assert [i.severity for i in out] == ["warning", "blocking"]
+    text_pdf = src.tobytes()                       # a page with its own visible text: unchanged
+    assert picture_pages_noted([few], text_pdf)[0].severity == "blocking"

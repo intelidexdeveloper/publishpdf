@@ -1123,6 +1123,34 @@ def _cut_layers_text(html_bytes: bytes) -> str:
     return " " + "  ".join(" ".join(ws) for seg in "".join(sc.parts).split(BLOCK_MARK) for ws in [_words(seg)] if ws) + " "
 
 
+def picture_pages_noted(issues: list, pdf_bytes: bytes | None) -> list:
+    """In the exact look, a page that is a picture (a scan, a slide exported as an image) shows the
+    reader every word as printed; the words OCR read off it are only laid under it for search. A few
+    of those not on the web page (a line read sideways, "OOOOC" off a logo) lose the reader nothing,
+    so they are a note there, not a block on publishing."""
+    import dataclasses
+
+    import pymupdf
+
+    from app.render.pages import search_layer_only
+    def few(i) -> bool:          # (most of the page's words gone is no OCR slip: that still blocks)
+        try:
+            return int(i.expected) - int(i.actual) <= max(3, 0.15 * int(i.expected))
+        except (TypeError, ValueError):
+            return False
+    pages = {i.page for i in issues if i.check == "completeness" and i.severity == "blocking" and i.page and few(i)}
+    if not pages or not pdf_bytes:
+        return issues
+    try:
+        with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
+            pictures = {n for n in pages if 0 < n <= doc.page_count and search_layer_only(doc[n - 1])}
+    except Exception:  # noqa: BLE001 - unreadable here: the items stand as they are
+        return issues
+    return [dataclasses.replace(i, severity="warning")
+            if i.check == "completeness" and i.severity == "blocking" and i.page in pictures and few(i) else i
+            for i in issues]
+
+
 def page_text_check(schema: dict, files: dict[str, bytes], page_files: dict[int, str] | None = None) -> list:
     """Nothing lost, nothing doubled, on the built web pages: every word of every element the
     document shows (its PDF's own text pieces) is on the web page that holds its section, as text or
@@ -1254,7 +1282,8 @@ def validate_v2(schema: dict, pdf_bytes: bytes, artifact: dict, files: dict[str,
         rendered = visible + machine
         if edition == "exact":
             from app.render import site_exact
-            once = page_text_check(schema, files, page_files=site_exact.page_files(schema, files))
+            once = picture_pages_noted(page_text_check(schema, files, page_files=site_exact.page_files(schema, files)),
+                                       pdf_bytes)
         else:
             once = page_text_check(schema, files)
         summary["web_page"] = {"visible": len(visible), "machine_readable": len(machine),
@@ -1301,7 +1330,8 @@ def page_checks_v2(schema: dict, pdf_bytes: bytes, artifact: dict, files: dict[s
         progress("Completeness", 2)
     if edition == "exact":
         from app.render import site_exact
-        once = page_text_check(schema, files, page_files=site_exact.page_files(schema, files))
+        once = picture_pages_noted(page_text_check(schema, files, page_files=site_exact.page_files(schema, files)),
+                                   pdf_bytes)
     else:
         once = page_text_check(schema, files)
     doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")

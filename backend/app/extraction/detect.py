@@ -1169,7 +1169,9 @@ def detect_metadata(pdf_bytes: bytes, max_pages: int = 6, filename: str | None =
         kind, conf = "investor_presentation", "medium"
     elif quarter_label and money:
         kind, conf = "quarterly_results", "medium"
-    elif money and re.search(r"results|quarter ended|financial results|profit and loss", low):
+    elif talk and re.search(r"results|quarter ended|financial results|profit and loss", low):
+        # (money words, not just a currency: a paper with a "Results" section and a cost column in USD
+        # is a paper)
         kind, conf = "quarterly_results", "medium"
     else:
         kind, conf = None, None
@@ -1209,7 +1211,14 @@ def detect_metadata(pdf_bytes: bytes, max_pages: int = 6, filename: str | None =
         for k in ("currency", "reporting_unit", "period", "fiscal_year_label"):
             out.pop(k, None)
             out["confidence"].pop(k, None)
-        if out.get("company_name") and (whole := _whole_cover_name(pdf_bytes, out["company_name"])):
+        name = out.get("company_name")
+        title = _cover_title_line(pdf_bytes) if name and len(name.split()) == 1 else None
+        if title and len(title[0].split()) > 4 and title[0].split()[0].strip(",.:") == name:
+            # one word that only opens the cover's title ("Soil" of "Soil Moisture Sensing with ..."):
+            # not who it is from. Left blank for the person to type, as with no name at all.
+            out.pop("company_name", None)
+            out["confidence"].pop("company_name", None)
+        elif name and (whole := _whole_cover_name(pdf_bytes, name)):
             out["company_name"] = whole
         elif ((not out.get("company_name") or out["confidence"].get("company_name") == "low")
               and (big := _cover_title_name(pdf_bytes))):
@@ -1228,6 +1237,18 @@ _TITLE_WORDS = {"manual", "guide", "report", "portfolio", "resume", "résumé", 
 def _cover_title_name(pdf_bytes: bytes) -> str | None:
     """The cover's largest line when it reads as a name: 2 to 4 capitalised words of letters,
     none a title word ("Maya Rao" over a portfolio or resume; never "User Manual")."""
+    found = _cover_title_line(pdf_bytes)
+    if found is None or not found[1]:
+        return None
+    words = found[0].split()
+    ok = 2 <= len(words) <= 4 and all(
+        w[0].isupper() and w.replace(".", "").replace("-", "").replace("'", "").isalpha()
+        and w.lower().strip(".") not in _TITLE_WORDS for w in words)
+    return found[0] if ok else None
+
+
+def _cover_title_line(pdf_bytes: bytes) -> tuple[str, bool] | None:
+    """(the cover's largest line, whether it is the only line that big)."""
     try:
         doc = pymupdf.open(stream=pdf_bytes, filetype="pdf")
     except Exception:  # noqa: BLE001
@@ -1246,13 +1267,8 @@ def _cover_title_name(pdf_bytes: bytes) -> str | None:
     if not sized:
         return None
     size, line = max(sized, key=lambda x: x[0])
-    words = line.split()
-    if sum(1 for sz, _ in sized if sz >= size - 0.5) > 1:      # more than one line that big: a heading block
-        return None
-    ok = 2 <= len(words) <= 4 and all(
-        w[0].isupper() and w.replace(".", "").replace("-", "").replace("'", "").isalpha()
-        and w.lower().strip(".") not in _TITLE_WORDS for w in words)
-    return line if ok else None
+    # (more than one line that big: a heading block, not one title)
+    return line, sum(1 for sz, _ in sized if sz >= size - 0.5) == 1
 
 
 def _whole_cover_name(pdf_bytes: bytes, name: str) -> str | None:

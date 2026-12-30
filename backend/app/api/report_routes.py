@@ -237,6 +237,17 @@ SCANNED_PDF = ("This PDF is a scan: its pages are pictures with no text in them,
                "upload that PDF instead.")
 
 
+def _word_to_pdf(data: bytes, name: str) -> tuple[bytes, str]:
+    """A Word file (.docx and the like) becomes a PDF here, and is built like any other PDF."""
+    from app import convert
+    if convert.is_pdf(data) or not convert.is_word(data, name):
+        return data, name
+    try:
+        return convert.to_pdf(data, name), convert.pdf_name(name)
+    except convert.ConvertError as e:
+        raise ReportError(str(e), 422) from e
+
+
 def _scanned_pages(data: bytes) -> int:
     """How many pages are only pictures (read with OCR before anything else), for the estimate."""
     import pymupdf
@@ -278,6 +289,7 @@ async def inspect(file: UploadFile | None = File(None), incoming: str | None = F
     if key:
         data, name = _read_incoming(ctx, key), filename or name
     try:
+        data, name = _word_to_pdf(data, name)
         _refuse_a_scan(data)
         with db.session(ctx) as s:
             trial_state = trial.check_upload(s, ctx)

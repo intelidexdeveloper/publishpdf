@@ -15,6 +15,10 @@ import EditionPicture from "./EditionPicture";
 import { reportPath } from "../paths";
 import { useWorkspaceSlug } from "../workspace";
 
+// Word files are turned into a PDF on the server (app/convert.py), then built like any PDF.
+const WORD_EXT = [".docx", ".doc", ".odt", ".rtf"];
+const ACCEPT = "application/pdf,.pdf,.docx,.doc,.odt,.rtf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/msword";
+
 interface Inspected {
   source_file_id: string;
   filename: string;
@@ -43,13 +47,16 @@ export function Dropzone({ tenantId, compact = false }: { tenantId: string; comp
   // The trial doesn't allow this upload: why, shown over the plans.
   const [upgrade, setUpgrade] = useState<string | null>(null);
   const [cardAsk, setCardAsk] = useState(false);
+  const [word, setWord] = useState(false);
 
   async function handle(file: File | undefined) {
     if (!file) return;
-    if (!file.name.toLowerCase().endsWith(".pdf") && file.type !== "application/pdf") {
-      setError("That isn't a PDF. Upload it as a PDF file.");
+    const lower = file.name.toLowerCase();
+    if (!lower.endsWith(".pdf") && file.type !== "application/pdf" && !WORD_EXT.some((x) => lower.endsWith(x))) {
+      setError("That isn't a PDF or a Word file. Upload a PDF, or a Word document (.docx).");
       return;
     }
+    setWord(!lower.endsWith(".pdf") && file.type !== "application/pdf");
     setBusy(true);
     setError(null);
     try {
@@ -96,9 +103,10 @@ export function Dropzone({ tenantId, compact = false }: { tenantId: string; comp
     <>
       <label className={`dropzone ${over ? "over" : ""} ${busy ? "busy" : ""}`} style={compact ? { padding: "22px 18px" } : undefined} aria-busy={busy || undefined}
         onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)} onDrop={onDrop}>
-        <input type="file" accept="application/pdf,.pdf" disabled={busy} onChange={(e) => handle(e.target.files?.[0])} aria-label="Upload a PDF" />
+        <input type="file" accept={ACCEPT} disabled={busy} onChange={(e) => handle(e.target.files?.[0])} aria-label="Upload a PDF or Word file" />
         <div className="dz-icon">{busy ? <Spinner size={22} label={progress !== null ? "Uploading" : "Reading your PDF"} /> : <IconUpload />}</div>
-        <p className="dz-title">{busy ? (progress !== null ? `Uploading your PDF: ${progress}%` : "Reading your PDF") : "Drop a PDF here, or click to choose"}</p>
+        <p className="dz-title">{busy ? (progress !== null ? `Uploading your ${word ? "file" : "PDF"}: ${progress}%` : word ? "Turning your Word file into pages" : "Reading your PDF")
+          : "Drop a PDF or Word file here, or click to choose"}</p>
         {busy ? (
           <div className={`progress dz-progress ${progress === null ? "indeterminate" : ""}`} role="progressbar" aria-label="Upload progress"
             aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress ?? undefined}><span style={{ width: `${progress ?? 35}%` }} /></div>

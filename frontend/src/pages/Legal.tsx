@@ -31,7 +31,7 @@ function Terms() {
     </Section>
     <Section id="plans" title="3. Free trial, plans and payment">
       <ul>
-        <li><strong>Free trial.</strong> A new workspace may use {B.brand} free for {TRIAL.days} days, within the trial's limits, with no card needed.</li>
+        <li><strong>Free trial.</strong> A new workspace may use {B.brand} free for {TRIAL.days} days, within the trial's limits. Starting the trial needs a card; nothing is charged during the trial.</li>
         <li><strong>Prices.</strong> Prices are shown on the <Link to="/pricing">pricing page</Link> in US dollars and, beneath each, in Indian rupees. Payments are currently taken in Indian rupees only, at the rupee price shown. The price shown is the price charged: nothing is added at checkout. Taxes in other countries are the customer's to account for.</li>
         <li><strong>Payment.</strong> Payments are taken by our payment partner, Razorpay, by card, UPI, net banking or another method Razorpay offers. We never see or store your full card number.</li>
         <li><strong>Billing periods.</strong> A monthly plan is paid one month at a time; a yearly plan is paid once a year at the price of {YEAR_BILLED_MONTHS} months. Nothing is charged automatically: to continue after a period ends you pay for the next one.</li>
@@ -145,7 +145,7 @@ function Refunds() {
   return (<>
     <p>This policy explains how to cancel a {B.brand} plan and when we refund a payment. It applies to all payments made to {B.legalName} through {B.website}.</p>
     <Section id="trial" title="1. Free trial">
-      <p>The {TRIAL.days}-day free trial needs no card and costs nothing, so there is nothing to cancel or refund. When it ends, nothing is charged unless you choose a plan.</p>
+      <p>The {TRIAL.days}-day free trial costs nothing. Starting it saves a card: when the trial ends, the Starter plan begins and is charged monthly to that card unless you cancel before the trial ends. Cancel during the trial (from the banner in your workspace) and nothing is charged. Razorpay may place a small check on the card when you add it, which is refunded.</p>
     </Section>
     <Section id="cancel" title="2. Cancelling a plan">
       <ul>
@@ -255,7 +255,7 @@ function About() {
       <p>Businesses, institutions and individuals who publish documents and want them read online: marketing teams, publishers, schools and universities, and companies sharing reports with customers or investors.</p>
     </Section>
     <Section id="pricing" title="What it costs">
-      <p>A new workspace can try {B.brand} free for {TRIAL.days} days, with no card needed. After that, plans are paid monthly or as one-time top-ups, at the prices on our <Link to="/pricing">pricing page</Link>. Payments are taken by Razorpay. Cancellation and refunds are covered by our {to("refunds")}, and how a plan is delivered by our {to("shipping")}.</p>
+      <p>A new workspace can try {B.brand} free for {TRIAL.days} days. Starting the trial saves a card, and the Starter plan is charged monthly to it once the trial ends unless you cancel before then. After that, plans are paid monthly or as one-time top-ups, at the prices on our <Link to="/pricing">pricing page</Link>. Payments are taken by Razorpay. Cancellation and refunds are covered by our {to("refunds")}, and how a plan is delivered by our {to("shipping")}.</p>
     </Section>
     <Section id="company" title="Company details">
       <ul>
