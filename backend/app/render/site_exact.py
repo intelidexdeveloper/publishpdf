@@ -6,7 +6,8 @@ searchable, copyable), its links working. Numbers keep the zero-discrepancy rule
 the HTML only as a figure, through data-fig; any other digit stays in the artwork, as printed.
 
 A report of more than SPLIT_AFTER_PAGES pages is split into a web page per chapter, with the
-site's sidebar. Chapters are runs of consecutive PDF pages, started (most reliable first) by:
+site's sidebar (a document that isn't built like a book, a portfolio or a deck, stays one page:
+site_v2.wants_contents). Chapters are runs of consecutive PDF pages, started (most reliable first) by:
   1. the PDF's own bookmarks (outline, top level);
   2. its contents page (the entries it links);
   3. the chapters the report's sections make (the web edition's own split, site_v2.chapters);
@@ -155,7 +156,7 @@ def chapters_to_name(schema: dict, pdf_bytes: bytes, menu: list[dict]) -> list[d
     import pymupdf
     doc = site_v2.normalise(schema)
     page_count = (schema.get("metadata", {}).get("source_pdf") or {}).get("page_count") or len(schema.get("pages") or [])
-    if page_count <= SPLIT_AFTER_PAGES:
+    if page_count <= SPLIT_AFTER_PAGES or not site_v2.wants_contents(doc):
         return []
     starts, _ = _raw_starts(doc, pdf_bytes, menu, page_count)
     if len(starts) < 2:
@@ -204,7 +205,7 @@ def _named(doc: dict, starts: list[tuple[int, str]], page_count: int) -> list[tu
 def chapters(doc: dict, pdf_bytes: bytes | None, menu: list[dict], page_count: int) -> list[dict] | None:
     """The report's web pages: [{slug, title, pages: [first..last]}], the first one the home page
     (slug ""); None for one web page (a short report, or one with fewer than two chapters)."""
-    if page_count <= SPLIT_AFTER_PAGES:
+    if page_count <= SPLIT_AFTER_PAGES or not site_v2.wants_contents(doc):
         return None
     starts, _ = chapter_starts(doc, pdf_bytes, menu, page_count)
     if len(starts) < 2:

@@ -46,6 +46,10 @@ log = logging.getLogger(__name__)
 
 # A report of at most this many PDF pages is one web page; a longer one has a page per section.
 SINGLE_PAGE_MAX_PAGES = 6
+# A document that is no financial report (a portfolio, a deck, a brochure) is read as one page,
+# with no contents, unless it is built like a book: it prints its own contents page, or it is
+# mostly running text (at least this many words a page, on average: a handbook, a manual).
+CONTENTS_WORDS_PER_PAGE = 150
 PARA_ROLES = ("paragraph", "note", "footnote", "caption", "quote", "disclaimer", "label")
 STEP_KINDS = ("process_steps", "flowchart", "timeline", "value_chain", "cycle")
 SHOWN_NOWHERE = ("header_footer", "decoration")
@@ -2063,13 +2067,31 @@ def content_blocks(s: dict) -> list[dict]:
 # ------------------------------------------------------------------ chapters (web pages)
 
 
+def wants_contents(doc: dict) -> bool:
+    """Whether a long document is split into chapters with a contents list. A financial report
+    always is. Any other document only when it is built like a book: it prints its own contents
+    page, or its pages are mostly running text (CONTENTS_WORDS_PER_PAGE). A portfolio, a deck, a
+    brochure or a menu is read top to bottom, as one page."""
+    if (doc.get("metadata") or {}).get("report_type") != "general":
+        return True
+    secs = doc.get("sections") or []
+    if any(b.get("contents") for s in secs for b in s.get("blocks") or []):
+        return True
+    pages = (doc.get("metadata", {}).get("source_pdf") or {}).get("page_count") or \
+        max([p for s in secs for p in s.get("pages") or []] or [0])
+    words = sum(len((s.get("heading_plain") or "").split()) + sum(_words_of(b) for b in s.get("blocks") or [])
+                for s in secs)
+    return pages > 0 and words >= CONTENTS_WORDS_PER_PAGE * pages
+
+
 def chapters(doc: dict, front_id: str | None) -> list[dict] | None:
     """Web pages of whole sections, for a long report: a page per section, a section with nothing
-    under its title (a divider) opening the page of the section after it. None: one web page."""
+    under its title (a divider) opening the page of the section after it. None: one web page (a
+    short report, or a document read top to bottom: wants_contents)."""
     secs = [s for s in doc["sections"] if s["id"] != front_id]
     pages = (doc.get("metadata", {}).get("source_pdf") or {}).get("page_count") or \
         max([p for s in doc["sections"] for p in s["pages"]] or [0])
-    if pages <= SINGLE_PAGE_MAX_PAGES or len(secs) < 2:
+    if pages <= SINGLE_PAGE_MAX_PAGES or len(secs) < 2 or not wants_contents(doc):
         return None
     out: list[dict] = []
     pending: list[dict] = []

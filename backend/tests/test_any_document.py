@@ -268,3 +268,47 @@ def test_a_few_ocr_words_missing_from_a_picture_page_are_a_note_not_a_block():
     assert [i.severity for i in out] == ["warning", "blocking"]
     text_pdf = src.tobytes()                       # a page with its own visible text: unchanged
     assert picture_pages_noted([few], text_pdf)[0].severity == "blocking"
+
+
+# ------------------------------------------------------------------ contents only where a document has chapters
+
+def _long_doc(report_type: str, words_per_page: int, pages: int = 20, contents_page: bool = False) -> dict:
+    from app.render import site_v2  # noqa: F401
+    secs = []
+    for k in range(pages):
+        blocks = [{"id": f"s{k}m", "type": "page_marker"},
+                  {"id": f"s{k}b", "type": "paragraph", "runs": [{"t": " ".join(["word"] * words_per_page)}]}]
+        if contents_page and k == 1:
+            blocks.append({"id": "toc", "type": "list", "contents": True, "items": []})
+        secs.append({"id": f"s{k}", "slug": f"part-{k}", "heading_plain": f"Part {k + 1}", "first_page": k + 1,
+                     "pages": [k + 1], "blocks": blocks})
+    return {"metadata": {"report_type": report_type, "source_pdf": {"page_count": pages}},
+            "figures": {}, "sections": secs, "pages": [{"page": n, "title": ""} for n in range(1, pages + 1)]}
+
+
+def test_a_long_portfolio_is_one_page_with_no_contents():
+    from app.render import site_exact, site_v2
+    doc = _long_doc("general", 40)
+    assert not site_v2.wants_contents(doc)
+    assert site_v2.chapters(doc, None) is None
+    assert site_exact.chapters(doc, None, [], 20) is None
+
+
+def test_a_long_text_document_like_a_handbook_keeps_its_contents():
+    from app.render import site_exact, site_v2
+    doc = _long_doc("general", 300)
+    assert site_v2.wants_contents(doc)
+    assert len(site_v2.chapters(doc, None)) == 20
+    assert site_exact.chapters(doc, None, [], 20)
+
+
+def test_a_document_that_prints_its_own_contents_page_keeps_its_contents():
+    from app.render import site_v2
+    assert site_v2.wants_contents(_long_doc("general", 40, contents_page=True))
+
+
+def test_a_financial_report_always_keeps_its_contents():
+    from app.render import site_v2
+    for kind in ("annual_report", "quarterly_results", "investor_presentation", "other"):
+        doc = _long_doc(kind, 20)
+        assert site_v2.wants_contents(doc) and site_v2.chapters(doc, None), kind
