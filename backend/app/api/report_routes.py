@@ -739,6 +739,11 @@ def get_version(report_id: uuid.UUID, version_id: uuid.UUID, ctx: Context = Depe
         out["landing"] = landing_of(s, v.id)
         out["edition"] = edition_of(s, v.id)
         stage_at = v.stage_at if v.status == "processing" else None
+        # the page's title and where it came from (printed in the PDF, written by the AI, or typed)
+        row = s.execute(text("SELECT schema_json #>> '{metadata,title}' AS title, schema_json #>> '{metadata,title_source}' AS src, "
+                             "schema_json #>> '{metadata,printed}' AS printed FROM report_versions WHERE id = :id"), {"id": v.id}).one()
+        out["doc_title"] = {"title": row.title, "source": row.src or ("pdf" if row.title else None),
+                            "editable": row.printed is not None and v.published_at is None}
         if out.get("changes_pending"):
             # how long Apply changes takes (said on the button's bar, before the click)
             from app import estimates
@@ -1022,6 +1027,44 @@ def apply_version_changes(report_id: uuid.UUID, version_id: uuid.UUID,
         out["job_id"] = str(job.id) if job else None
         out["estimate"] = estimates.estimate(s, page_count or 1, edition=edition_of(s, v.id), what="rebuild")
         return out
+
+
+class TitleIn(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+
+
+@router.put("/{report_id}/versions/{version_id}/title")
+def set_title(report_id: uuid.UUID, version_id: uuid.UUID, body: TitleIn, ctx: Context = Depends(require("report.upload"))) -> dict:
+    """The page's title, changed by the person before publishing (the PDF's own, or the one the AI
+    wrote for a document that prints none: pipeline._name_untitled). Its web address follows it
+    while the report isn't live yet (a live report keeps its address: unique_site_path). The page
+    is built again with it."""
+    from app.extraction.schema_builder import schema_sha256
+    from app.reports import enqueue_stage, unique_site_path
+    from app.v2 import docmeta
+    title = " ".join(body.title.split())
+    if not title:
+        raise HTTPException(422, "Type a title.")
+    with db.session(ctx) as s:
+        r = _get_report(s, report_id)
+        v = _get_version(s, report_id, version_id)
+        if v.published_at is not None:
+            raise HTTPException(409, "This version is published. Its title can't change.")
+        if v.status == "processing":
+            raise HTTPException(409, "The page is being built. Change the title once it's ready.")
+        schema = deepcopy(v.schema_json or {})
+        m = schema.get("metadata") or {}
+        if not schema or docmeta.legacy(m):
+            raise HTTPException(409, "This report's title comes from its details. Upload it again to change it.")
+        before = m.get("title")
+        m["title"], m["title_source"] = title, "person"
+        m["site_path"] = unique_site_path(s, r, docmeta.site_path(m))
+        v.schema_json = schema
+        v.schema_sha256 = schema_sha256(schema)
+        enqueue_stage(s, ctx, v, "render")
+        audit.record(s, ctx, "report.title_changed", target_type="report_version", target_id=v.id,
+                     before={"title": before}, after={"title": title, "site_path": m["site_path"]})
+        return version_json(v)
 
 
 @router.post("/{report_id}/versions/{version_id}/rerun")

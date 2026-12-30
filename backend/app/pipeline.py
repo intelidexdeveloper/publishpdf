@@ -172,6 +172,8 @@ def stage_extract(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
     except PdfError as e:
         _fail(ctx, vid, str(e))
         raise UserFacingError(str(e)) from e
+    if v2 is not None:
+        _name_untitled(ctx, vid, sha, schema)
     storage.put(ctx, extraction_key(vid), json.dumps(artifact).encode(), "application/json")
     methods = sorted(set(schema["metadata"]["extraction"]["methods"].values()))
     with db.session(ctx) as s:
@@ -194,6 +196,36 @@ def stage_extract(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
         enqueue_stage(s, ctx, v, "render")
     return {"figures": len(schema["figures"]), "sections": len(schema["sections"]), "methods": methods,
             **({"pipeline": "v2", "v2": v2} if v2 else {})}
+
+
+FINANCIAL_TYPES = ("quarterly_results", "investor_presentation", "annual_report")
+
+
+def _name_untitled(ctx: Context, vid: uuid.UUID, sha: str, schema: dict) -> None:
+    """A document that prints no title of its own (a letter headed only by its company's name)
+    gets one written by the model ("Flat Possession Letter"), for its web page's title and
+    address, instead of being called "Report" at "/report/". Marked title_source "ai"; the person
+    can change it before publishing (report_routes: the title edit). A financial report is named
+    by the period it prints, as before; nothing is asked once the AI credits are used up."""
+    from app.v2 import build as v2build
+    from app.v2 import docmeta
+    m = schema.get("metadata") or {}
+    if docmeta.legacy(m) or m.get("title") or m.get("report_type") in FINANCIAL_TYPES:
+        return
+    if not ai_usage.can_run_automatic(ctx):
+        return
+    _set_stage(ctx, vid, "extract: naming the document")
+    try:
+        title, u = v2build.name_document(schema, sha)
+        if u.get("calls"):
+            ai_usage.record(ctx, feature="doc_title", provider=u["provider"], model=u["model"],
+                            input_tokens=u["in"], output_tokens=u["out"], version_id=vid)
+    except Exception:  # noqa: BLE001 - a title is a nicety: the page is named as before without one
+        log.exception("document title not written for version %s", vid)
+        return
+    if title:
+        m["title"], m["title_source"] = title, "ai"
+        m["site_path"] = docmeta.site_path(m)
 
 
 def _ocr_scanned_pages(ctx: Context, vid: uuid.UUID, sha: str, pdf: bytes) -> tuple[bytes, list[int]]:

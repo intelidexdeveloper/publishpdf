@@ -1,5 +1,6 @@
 """Word files uploaded instead of a PDF (app/convert.py): turned into a PDF, then built like any PDF."""
 import io
+import json
 
 import pymupdf
 import pytest
@@ -126,3 +127,34 @@ def test_the_upload_form_takes_a_picture(admin_client):
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["filename"] == "Summer menu.pdf" and body["page_count"] == 1
+
+
+# ------------------------------------------------------------------ the page's title, changed before publishing
+
+def test_a_draft_s_title_can_be_changed_and_its_address_follows(admin_client):
+    from app import db
+    from app.models import ReportVersion
+    from app.tenancy import system_context
+    from tests.test_pipeline_e2e import drain, upload
+    client, t, _ = admin_client
+    up = upload(client, t, "acme_q2fy26_results.pdf")
+    drain()
+    rid, vid = up["report_id"], up["version"]["id"]
+    base = f"/api/tenants/{t.id}/reports/{rid}/versions/{vid}"
+    # as a v2 build leaves a document that prints no title: the AI's title, its address from it
+    with db.session(system_context()) as s:
+        v = s.get(ReportVersion, vid)
+        schema = json.loads(json.dumps(v.schema_json))
+        schema["metadata"].update({"printed": {"year": False, "period": False, "in_title": False},
+                                   "title": "Flat Possession Letter", "title_source": "ai", "site_path": "/flat-possession-letter/"})
+        v.schema_json = schema
+    got = client.get(base).json()
+    assert got["doc_title"] == {"title": "Flat Possession Letter", "source": "ai", "editable": True}
+    r = client.put(f"{base}/title", json={"title": "  Possession   Letter, The Sanctuary "})
+    assert r.status_code == 200, r.text
+    with db.session(system_context()) as s:
+        m = s.get(ReportVersion, vid).schema_json["metadata"]
+    assert m["title"] == "Possession Letter, The Sanctuary" and m["title_source"] == "person"
+    assert m["site_path"] == "/possession-letter-the-sanctuary/"
+    assert client.get(base).json()["status"] == "processing"           # the page is built again with it
+    assert client.put(f"{base}/title", json={"title": ""}).status_code == 422

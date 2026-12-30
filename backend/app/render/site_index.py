@@ -13,7 +13,7 @@ from markupsafe import Markup
 
 from app.render import social
 
-DESIGN = 3                  # bump when these pages change: live sites are rebuilt once (domain_jobs.refresh_sites)
+DESIGN = 4                  # bump when these pages change: live sites are rebuilt once (domain_jobs.refresh_sites)
 HOME_EARLIER = 9            # earlier reports on the home page; every report is on /archive/
 HOME_CHAPTERS = 6           # of the newest report's own pages, listed under it
 TITLE_MAX, DESCRIPTION_MAX = 65, 155
@@ -97,9 +97,12 @@ def _cut(text: str, n: int) -> str:
     return social.fit(text, n)
 
 
-def kind_word(reports: list[dict]) -> str:
-    """What the site holds: "investor reports" once one is a results, annual or investor document
-    (or nothing says otherwise), "publications" for a site of general documents."""
+def kind_word(reports: list[dict], mixed: bool = False) -> str:
+    """What the site holds: "reports" for a site of several companies' reports (named after the
+    workspace), "investor reports" once one is a results, annual or investor document (or nothing
+    says otherwise), "publications" for a site of general documents."""
+    if mixed or len({r.get("company") for r in reports if r.get("company")}) > 1:
+        return "reports"
     kinds = {r.get("report_type") for r in reports} - {None}
     return "publications" if kinds and not kinds.intersection(INVESTOR_TYPES) else "investor reports"
 
@@ -109,7 +112,7 @@ def named(r: dict, company: str) -> dict:
     title with the period beside it, or both as one name for a document named by its kind."""
     period, title = (r.get("period_label") or "").strip(), (r.get("type_label") or "").strip()
     if not title:
-        period, title = "", period or company
+        period, title = "", period or r.get("company") or company
     elif r.get("kind_named") and period:
         period, title = "", f"{period} {title}"
     return {**r, "title": title, "period": period, "name": f"{period} {title}".strip(), "added": _day(r.get("lastmod"))}
@@ -156,10 +159,15 @@ def _graph(origin: str, company: str, reports: list[dict], *, path: str, name: s
 
 
 def pages(company: str, reports: list[dict], *, env, common: dict, origin: str, logo_src: str | None,
-          share: dict | None) -> dict[str, bytes]:
-    """index.html and archive/index.html. `reports`: newest first, as reports.rebuild_site lists them."""
+          share: dict | None, mixed: bool = False) -> dict[str, bytes]:
+    """index.html and archive/index.html. `reports`: newest first, as reports.rebuild_site lists them.
+    `mixed`: several companies' reports, the site named after the workspace (`company`)."""
     shown = [named(r, company) for r in reports]
-    kind = kind_word(shown)
+    if mixed:
+        for r in shown:
+            own = str(r.get("company") or "")
+            r["by"] = own if own and own.lower() not in r["title"].lower() else ""
+    kind = kind_word(shown, mixed)
     latest = {**shown[0], "chapters": (shown[0].get("chapters") or [])[:HOME_CHAPTERS]} if shown else None
     earlier = shown[1:1 + HOME_EARLIER]
     newest = max((r["lastmod"] for r in shown if r.get("lastmod")), default=None)

@@ -3595,7 +3595,8 @@ def preview_archive_overlay(archive: dict, *, theme: dict) -> str:
 
 
 def render_site_index(company: str, reports: list[dict], *, theme: dict, disclaimer: str | None,
-                      robots_policy: str, logo_src: str | None = None, share: dict | None = None) -> dict[str, bytes]:
+                      robots_policy: str, logo_src: str | None = None, share: dict | None = None,
+                      mixed: bool = False) -> dict[str, bytes]:
     """Tenant-level pages: home, /archive/, /latest/ (served dynamically), sitemap,
     robots.txt, llms.txt. `reports` = live reports, newest first, each {base, period_label,
     type_label, lastmod} and what reports.rebuild_site knows of its kind, pages, cover and
@@ -3606,7 +3607,8 @@ def render_site_index(company: str, reports: list[dict], *, theme: dict, disclai
         r["path"] = f"{ORIGIN_PLACEHOLDER}{r['base']}"
         r["pdf"] = f"{r['path']}source.pdf"
     return {
-        **site_index.pages(company, reports, env=_ENV, common=common, origin=ORIGIN_PLACEHOLDER, logo_src=logo_src, share=share),
+        **site_index.pages(company, reports, env=_ENV, common=common, origin=ORIGIN_PLACEHOLDER, logo_src=logo_src, share=share,
+                           mixed=mixed),
         "sitemap.xml": _sitemap(reports).encode(),
         "robots.txt": robots_txt(robots_policy).encode(),
         "llms.txt": site_index.llms_txt(company, reports, ORIGIN_PLACEHOLDER).encode(),

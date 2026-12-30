@@ -176,6 +176,8 @@ export interface VersionDetail extends Version {
   elapsed_seconds?: number | null;
   /** How long the current run should take in all (backend/app/estimates.py), while processing. */
   estimate_seconds?: number | null;
+  /** The page's title: printed in the PDF, written by the AI for a document that prints none, or typed. */
+  doc_title?: { title: string | null; source: "pdf" | "ai" | "person" | null; editable: boolean } | null;
   /** The run as plain steps (backend/app/progress.py), while processing. */
   progress?: BuildProgress | null;
   /** Why the page's footer disclaimer stops publishing (unfinished, or older than Settings); null when fine. */

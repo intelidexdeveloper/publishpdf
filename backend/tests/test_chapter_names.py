@@ -136,3 +136,34 @@ def test_the_exact_edition_s_numbered_bookmarks_are_named_from_what_their_pages_
     chs = site_exact.chapters(site_v2.normalise(named), pdf, [], 30)
     assert [c["title"] for c in chs][1:] == ["Building a Future-Forward Enterprise", "Board's Report"]
     assert chs[2]["slug"] == "board-s-report" or chs[2]["slug"].startswith("board")
+
+
+def _letter() -> dict:
+    return {"schema_version": "2.0", "figures": {},
+            "metadata": {"company": "Runwal Construction Private Limited", "report_type": "general",
+                         "source_pdf": {"page_count": 1}},
+            "pages": [{"page": 1}],
+            "sections": [{"id": "s1", "pages": [1], "heading": [{"t": "RUNWAL CONSTRUCTION PRIVATE LIMITED"}],
+                          "heading_ids": ["p1-t1"], "blocks": [
+                {"id": "b1", "type": "paragraph", "ids": ["p1-t2"], "source": {"page": 1, "bbox": [0, 0, 1, 1]},
+                 "runs": [{"t": "Sub: Possession of your flat in the project known as The Sanctuary."}]}]}]}
+
+
+def _answering(title):
+    def call(parts, sch, *, provider, **_):
+        return {"candidates": [{"content": {"parts": [{"text": json.dumps({"title": title})}]}}],
+                "usageMetadata": {"promptTokenCount": 80, "candidatesTokenCount": 5}}
+    return call
+
+
+def test_a_document_that_prints_no_title_is_given_one_by_the_model():
+    prov = lb.Provider("gemini", "test-model", "k", "", 1)
+    assert "Possession of your flat" in v2build.document_text(_letter())
+    title, usage = v2build.name_document(_letter(), "sha", provider=prov, cache_dir="", call=_answering("“Flat Possession Letter.”"))
+    assert title == "Flat Possession Letter" and usage["calls"] == 1
+
+
+def test_a_model_title_with_a_number_or_nothing_in_it_is_not_used():
+    prov = lb.Provider("gemini", "test-model", "k", "", 1)
+    for bad in ("Possession of Flat T5-2006", "", "01", "A title that goes on and on for far too many words to be one"):
+        assert v2build.name_document(_letter(), f"sha-{bad}", provider=prov, cache_dir="", call=_answering(bad))[0] is None, bad

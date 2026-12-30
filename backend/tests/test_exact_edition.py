@@ -151,7 +151,7 @@ def test_confirming_a_figure_never_rebuilds_the_page(admin_client, v2_on):  # no
 
 # ------------------------------------------------------------------ the page's layout
 
-def test_the_report_fills_the_page_beside_a_folding_sidebar():
+def test_the_pages_are_cards_beside_a_folding_sidebar():
     from app.render import site
     from app.render import theme as theming
     pdf = _outlined_pdf(8, [(1, "Intro"), (5, "Results")])
@@ -165,6 +165,11 @@ def test_the_report_fills_the_page_beside_a_folding_sidebar():
         header = html[html.index('<header class="site-header">'):html.index("</header>")]
         assert "Download PDF" in header and "Archive" not in header
         assert f'<a href="{site.ORIGIN_PLACEHOLDER}/archive/">Archive</a>' in html[html.rindex("<footer"):]
-    assert ".exact .web-shell{max-width:none" in site_exact.EXACT_CSS
+    # each page a card with a shadow and its page number, never stretched to the full width (a
+    # portrait page read as zoomed in); a document without contents has its pages centred, narrower
+    css = site_exact.EXACT_CSS
+    assert ".exact .exact-page .part{border-radius:6px;box-shadow:" in css
+    assert "max-width:min(100%,1100px)" in css and ".exact .web-body.exact-body>.exact-pages{max-width:min(100%,900px)}" in css
+    assert ".exact .web-shell{max-width:none" not in css and "position:absolute;width:1px" not in css
     # nothing is shown above the report's first page; its title is still there for screen readers
     assert "exact-head" not in pages[0] and pages[0].count("<h1") == 1 and '<h1 class="sr-only"' in pages[0]

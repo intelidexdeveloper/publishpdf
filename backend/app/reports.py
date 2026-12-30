@@ -1495,12 +1495,16 @@ def rebuild_site(s: Session, ctx: Context) -> dict:
                         "section_pages": section_pages,
                         "lastmod": v.published_at.date().isoformat() if v.published_at else None,
                         "sort": _archive_order(m, v.published_at),
-                        "share": share_at, "report_id": str(r.id)})
-    company = reports[0].company_name if reports else tenant.name
+                        "share": share_at, "report_id": str(r.id), "company": r.company_name})
+    # a site of one company's reports is named after it; one with several companies' reports (an
+    # agency's, a publisher's) after the workspace, so it isn't one brand's site with others in it
+    companies = {e["company"] for e in entries if e.get("company")}
+    mixed = len(companies) > 1
+    company = tenant.name if mixed or not companies else next(iter(companies))
     share = site_covers.share_card(ctx, theme, newest_cover["key"]) if newest_cover else None
     # (named by what it shows: link previews keep a picture's address for weeks)
     share_path = f"/assets/share-{hashlib.sha256(share).hexdigest()[:12]}.jpg" if share else None
-    index_files = site.render_site_index(company, [dict(e) for e in entries], theme=theme,
+    index_files = site.render_site_index(company, [dict(e) for e in entries], theme=theme, mixed=mixed,
                                          share=share_path and {"href": site.ORIGIN_PLACEHOLDER + share_path},
                                          disclaimer=effective_disclaimer(st), robots_policy=st.robots_policy,
                                          logo_src=logo_src(theme))

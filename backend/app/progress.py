@@ -65,6 +65,8 @@ def _where(stage: str, edition: str) -> tuple[str, str | None, tuple[int, int] |
             return "read", f"Page {n[0]} of {n[1]}", n
         if rest.startswith("saving pictures"):
             return "read", "Saving the pictures", None
+        if rest.startswith("naming the document"):
+            return "read", "Giving it a title", None
         return "read", "Opening the file", None
     if head == "render":
         if rest.startswith("saving file") and n:

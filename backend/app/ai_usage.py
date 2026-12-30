@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 
 FEATURES = {"ai_check": "AI double-check of flagged figures", "section_labels": "AI section labelling",
             "page_layout": "AI layout of design pages", "chapters": "AI chapter detection for the sidebar",
-            "v2_read": "AI reading of the PDF's pages"}
+            "v2_read": "AI reading of the PDF's pages", "doc_title": "AI title for a document that prints none"}
 
 
 class LimitReached(Exception):

@@ -163,3 +163,20 @@ def test_a_live_site_is_rebuilt_once_for_a_new_design(admin_client, monkeypatch)
         assert s.scalar(select(func.count()).select_from(Job).where(Job.tenant_id == t.id, Job.kind == "site.refresh")) == 1
     drain()
     assert b"Latest report" in storage.get(ctx, "site/index/index.html")
+
+
+def test_a_site_of_several_companies_is_named_after_the_workspace_and_says_whose_each_report_is():
+    entries = [_entry(company="ITC Limited"),
+               _entry(base="/serum/", period="", title="Serum User Manual", report_type="general", company="Xfer Records"),
+               _entry(base="/flat-possession-letter/", period="", title="Flat Possession Letter", report_type="general",
+                      company="Runwal Construction Private Limited")]
+    t, _ = theming.enforce(theming.validate({}))
+    files = site.render_site_index("FeedGraph", entries, theme=t, disclaimer=None, robots_policy="allow_all", mixed=True)
+    home = files["index.html"].decode()
+    assert "FeedGraph <span>reports</span>" in home and "investor reports" not in home
+    # the newest is still featured, and each report says whose it is
+    assert "Latest report" in home and "Enduring Value" in home
+    assert "<span>Xfer Records</span>" in home and "<span>Runwal Construction Private Limited</span>" in home
+    # one company's site is named after it, as before
+    one = _render([_entry()])["index.html"]
+    assert "ITC Limited <span>investor reports</span>" in one and "<span>ITC Limited</span>" not in one

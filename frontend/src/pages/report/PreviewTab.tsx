@@ -12,6 +12,43 @@ const DESKTOP_W = 1280;   // width the desktop preview is laid out at
 
 interface CommentRow { id: string; section_id: string; body: string; by: string; at: string; resolved: boolean }
 
+/** The page's title, and changing it before publishing (the page is built again with it). A title
+ * the AI wrote, for a document that prints none, says so. */
+function TitleCard({ base, version }: { base: string; version: VersionDetail }) {
+  const qc = useQueryClient();
+  const dt = version.doc_title;
+  const [editing, setEditing] = useState(false);
+  const [value, setValue] = useState(dt?.title ?? "");
+  const save = useMutation({
+    mutationFn: (title: string) => api(`${base}/title`, { method: "PUT", body: JSON.stringify({ title }) }),
+    onSuccess: () => { setEditing(false); void qc.invalidateQueries({ queryKey: ["version", version.id] }); },
+  });
+  if (!dt?.editable) return null;
+  const submit = (e: FormEvent) => { e.preventDefault(); if (value.trim()) save.mutate(value.trim()); };
+  return (
+    <section className="card title-card" aria-label="Page title">
+      {editing ? (
+        <form className="toolbar" onSubmit={submit} style={{ gap: 10 }}>
+          <label className="field" style={{ flex: 1, margin: 0 }}><span className="label">Page title</span>
+            <input value={value} maxLength={120} autoFocus onChange={(e) => setValue(e.target.value)} /></label>
+          <Button type="submit" className="primary" busy={save.isPending} busyLabel="Saving" disabled={!value.trim()}>Save and rebuild</Button>
+          <button type="button" className="link" onClick={() => { setEditing(false); setValue(dt.title ?? ""); }}>Cancel</button>
+        </form>
+      ) : (
+        <div className="toolbar" style={{ justifyContent: "space-between", gap: 10 }}>
+          <div>
+            <span className="muted small">Page title</span>
+            <div><strong>{dt.title ?? "No title: the page shows the company's name"}</strong>
+              {dt.source === "ai" && <span className="muted small"> · written by AI, as the PDF prints no title</span>}</div>
+          </div>
+          <button type="button" className="secondary" onClick={() => { setValue(dt.title ?? ""); setEditing(true); }}>Change</button>
+        </div>
+      )}
+      {save.isError && <p className="error small" role="alert">{(save.error as Error).message}</p>}
+    </section>
+  );
+}
+
 export default function PreviewTab({ tenantId, report, version, hidePublish = false }: { tenantId: string; report: Report; version: VersionDetail; hidePublish?: boolean }) {
   const me = useMe().data;
   const { canEdit: isAdmin } = useTenantRole(me, tenantId);  // admins and editors
@@ -106,6 +143,7 @@ export default function PreviewTab({ tenantId, report, version, hidePublish = fa
   return (
     <div className="stack">
       <RebuildCard base={base} version={version} canChange={isAdmin && version.published_at === null} />
+      {isAdmin && <TitleCard base={base} version={version} />}
       <div className="toolbar">
         <div className="seg" role="group" aria-label="Width">
           <button className={width === "desktop" ? "active" : ""} onClick={() => setWidth("desktop")}>Desktop</button>

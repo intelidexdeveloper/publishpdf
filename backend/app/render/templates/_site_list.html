@@ -9,6 +9,8 @@
 {%- endmacro -%}
 
 {%- macro facts(r, period=True) -%}
+{#- (a site of several companies' reports says whose each one is, unless its title already does) -#}
+{%- if r.by %}<span>{{ r.by }}</span> {% endif -%}
 {%- if period and r.period %}<span>{{ r.period }}</span> {% endif -%}
 {%- if r.pages %}<span>{{ r.pages }}-page PDF</span> {% endif -%}
 {%- if r.added %}<span>Added <time datetime="{{ r.lastmod }}">{{ r.added }}</time></span>{% endif -%}

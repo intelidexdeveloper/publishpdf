@@ -42,7 +42,15 @@ def needs_ocr(page: pymupdf.Page) -> bool:
     """A page with (almost) no words of its own and something drawn on it: a picture of a page."""
     if len(page.get_text("words", flags=pymupdf.TEXTFLAGS_TEXT)) >= MIN_WORDS:
         return False
-    return bool(page.get_images(full=False)) or bool(page.get_drawings())
+    return bool(page.get_images(full=False)) or _draws_anything(page)
+
+
+def _draws_anything(page: pymupdf.Page) -> bool:
+    """Whether the page has a vector path, read one path at a time (page.get_drawings builds every
+    path at once, which on a page of vector artwork ran the worker out of memory: pdf.vector_paths)."""
+    seen: list[bool] = []
+    page.get_cdrawings(callback=lambda _d: seen or seen.append(True))
+    return bool(seen)
 
 
 def _read(binary: str, png: bytes, dpi: int, lang: str) -> bytes:

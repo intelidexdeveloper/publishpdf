@@ -1362,6 +1362,64 @@ CHAPTER_NAME_SCHEMA = lb._obj({"names": lb._arr(lb._obj({"id": lb._STR, "title":
 CHAPTER_TEXT_CHARS = 1200
 
 
+DOC_TITLE_PROMPT = """You title a document for its own web page. The document prints no title of its own (or only its company's name). Read the opening text below and give it a short, plain title a reader recognises at a glance: 2 to 7 words saying what the document is, in the document's own language, in title case with short words such as "and", "of", "for" in lower case ("Flat Possession Letter", "Weekend Café Menu", "Employee Leave Policy", "Product Catalogue 2026"). Prefer the document's own words for what it is (a subject line, a heading); otherwise sum it up. The title becomes a public web address, so NEVER include a private person's name, a home address, a flat or house number, an account, phone or ID number, or any figure; a company's or product's name may stay when it is what the document is about. No quotation marks, no full stop. If you can't tell what it is, answer an empty title."""
+DOC_TITLE_SCHEMA = lb._obj({"title": lb._STR})
+DOC_TITLE_CHARS = 2500
+
+
+def document_text(schema: dict, chars: int = DOC_TITLE_CHARS) -> str:
+    """The document's opening words, headings marked, for name_document."""
+    from app.render import site_v2
+    from app.v2.verify import runs_text
+    doc = site_v2.normalise(schema)
+    figures = doc.get("figures") or {}
+    lines: list[str] = []
+    for s in doc["sections"]:
+        if s["heading_plain"]:
+            lines.append(f"Heading: {s['heading_plain']}")
+        for b in s["blocks"]:
+            for el in _text_elements({k2: v for k2, v in b.items() if k2 != "header_rows"}):
+                t = " ".join(runs_text(el["runs"], figures).split())
+                if t:
+                    lines.append(("Heading: " if b["type"] == "heading" else "") + t)
+        if sum(len(x) for x in lines) > chars:
+            break
+    return "\n".join(lines)[:chars].strip()
+
+
+def name_document(schema: dict, pdf_sha: str, *, provider: lb.Provider | None = None,
+                  cache_dir: str | None = None, call=None) -> tuple[str | None, dict]:
+    """(a short descriptive title, usage) for a document that prints none of its own, written by
+    the model in one call (cached by its text). None: no provider, no text, or no usable answer
+    (the page is then named as before: the company's name)."""
+    usage = {"provider": None, "model": None, "in": 0, "out": 0, "calls": 0}
+    provider = provider or provider_from_settings()
+    text = document_text(schema)
+    if provider is None or not text:
+        return None, usage
+    cache_dir = cache_dir if cache_dir is not None else cache_dir_from_settings()
+    company = (schema.get("metadata") or {}).get("company") or ""
+    prompt = DOC_TITLE_PROMPT + (f"\n\nCompany: {company}" if company else "") + "\n\nDOCUMENT\n" + text
+    key = hashlib.sha256(prompt.encode()).hexdigest()
+    try:
+        resp, cached, prov = lb._call_chain(cache_dir, (pdf_sha, 0, "doc_title", key), [{"text": prompt}],
+                                            DOC_TITLE_SCHEMA, provider=provider,
+                                            **({"call": call} if call is not None else {}))
+        answer = lb._answer(resp)
+    except lb.LabelError as e:
+        log.warning("v2: document title not written: %s", str(e)[:200])
+        return None, usage
+    if not cached:
+        u = lb._usage(resp)
+        usage = {"provider": prov.name, "model": prov.model, "in": u["in"], "out": u["out"] + u["thinking"], "calls": 1}
+    from app.render import site_v2
+    title = " ".join(str(answer.get("title") or "").split()).strip(" .\"'“”‘’")
+    # (a title with digits would put a flat, account or phone number in a public address)
+    if not title or site_v2.weak_name(title) or len(title) > 80 or len(title.split()) > 10 or re.search(r"\d{3,}", title):
+        return None, usage
+    return title, usage
+
+
 def chapters_to_name(schema: dict) -> list[dict]:
     """[{id, text}] for each section (not the cover's) whose heading names nothing to a reader
     ("001", a roman numeral, none), with what its chapter says: its headings and opening text, up
