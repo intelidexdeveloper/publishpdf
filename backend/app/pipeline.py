@@ -17,7 +17,7 @@ import uuid
 from copy import deepcopy
 from typing import Any, NoReturn
 
-from sqlalchemy import insert, select, update
+from sqlalchemy import case, func, insert, select, update
 
 from app import audit, db, jobs, storage
 from app.config import get_settings
@@ -65,8 +65,12 @@ def _set_stage(ctx: Context, vid: uuid.UUID, stage: str) -> None:
     # Progress ticks every couple of seconds. Update only the stage columns so a
     # long report doesn't reload its whole extraction over the database link.
     with db.session(ctx) as s:
+        # (stage_at moves only when the text changes: a step that keeps saying "page 1 of 37" is
+        # one that hasn't moved, and app.progress says so)
         s.execute(update(ReportVersion).where(ReportVersion.id == vid, ReportVersion.published_at.is_(None))
-                  .values(status="processing", stage=stage))
+                  .values(status="processing", stage=stage,
+                          stage_at=case((ReportVersion.stage.is_distinct_from(stage), func.now()),
+                                        else_=func.coalesce(ReportVersion.stage_at, func.now()))))
 
 
 def _fail(ctx: Context, vid: uuid.UUID, message: str) -> None:

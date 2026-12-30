@@ -733,6 +733,7 @@ def get_version(report_id: uuid.UUID, version_id: uuid.UUID, ctx: Context = Depe
         out["build_mode"] = build_mode_of(s, v.id)
         out["landing"] = landing_of(s, v.id)
         out["edition"] = edition_of(s, v.id)
+        stage_at = v.stage_at if v.status == "processing" else None
         if out.get("changes_pending"):
             # how long Apply changes takes (said on the button's bar, before the click)
             from app import estimates
@@ -750,6 +751,15 @@ def get_version(report_id: uuid.UUID, version_id: uuid.UUID, ctx: Context = Depe
     # How long this version has actually been processing (server clock, so the browser's
     # clock never matters), for the progress screen's time-remaining estimate.
     out["elapsed_seconds"] = _processing_elapsed(jobs) if v.status == "processing" else None
+    # ...and the run as plain steps (app.progress): which one is running, how far it is, and
+    # whether it has stopped moving (stage_at: when the stage text last changed, server clock)
+    out["progress"] = None
+    if v.status == "processing":
+        from app import progress
+        idle = int((datetime.now(timezone.utc) - stage_at).total_seconds()) if stage_at else None
+        out["progress"] = progress.steps_for(
+            v.stage, edition=out["edition"], reads_pdf=any(j.kind == "pipeline.extract" for j in _current_run(jobs)),
+            idle_seconds=idle, waiting=bool((out.get("queue") or {}).get("waiting")))
     # ...and how long the whole run should take (the same estimate the upload screen showed), so
     # its "time left" counts down from that instead of guessing from the stage names alone.
     out["estimate_seconds"] = None

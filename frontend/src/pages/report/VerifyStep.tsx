@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { creditsN } from "../../allowance";
 import { useEffect, useRef, useState } from "react";
 import type React from "react";
-import { api, CHECK_LABEL, post, toDecide, useTenantRole, type Report, type VersionDetail } from "../../api";
+import { api, CHECK_LABEL, post, toDecide, useTenantRole, type BuildProgress, type Report, type VersionDetail } from "../../api";
 import { useMe } from "../../App";
 import { IconAlert, IconCheck, IconSparkle } from "../../components/Icons";
 import { Button, Spinner } from "../../components/Spinner";
@@ -107,6 +107,41 @@ function timeLeft(frac: number, exact: boolean, elapsed: number | null | undefin
   return formatTimeLeft(secs);
 }
 
+/** The build as a list of plain steps: done ones ticked, the running one with how far it is, and
+ * a plain note when it has stopped moving (backend/app/progress.py decides all of it). */
+function BuildSteps({ progress }: { progress: BuildProgress }) {
+  const running = progress.steps.find((st) => st.state === "running");
+  return (
+    <>
+      <ol className="build-steps" aria-label="Build steps">
+        {progress.steps.map((st) => (
+          <li key={st.key} className={`build-step is-${st.state}${st.state === "running" && progress.stuck ? " is-stuck" : ""}`}
+              aria-current={st.state === "running" ? "step" : undefined}>
+            <span className="build-step-mark" aria-hidden>
+              {st.state === "done" ? <IconCheck /> : st.state === "running" ? (progress.stuck ? <IconAlert /> : <Spinner decorative size={14} />) : null}
+            </span>
+            <span className="build-step-body">
+              <span className="build-step-title">{st.title}</span>
+              {st.state === "running" && st.detail && <span className="build-step-detail">{st.detail}</span>}
+              {st.state === "running" && st.total ? (
+                <span className="progress build-step-bar"><span style={{ width: `${Math.round((100 * (st.done ?? 0)) / st.total)}%` }} /></span>
+              ) : null}
+            </span>
+            <span className="sr-only">{st.state === "done" ? " (done)" : st.state === "running" ? " (in progress)" : " (to do)"}</span>
+          </li>
+        ))}
+      </ol>
+      {progress.stuck && running && (
+        <div className="callout warn" role="status" style={{ marginTop: 12 }}>
+          <strong>“{running.title}” hasn't moved for {progress.idle_minutes} minute{progress.idle_minutes === 1 ? "" : "s"}.</strong>{" "}
+          That's longer than it normally takes. It's still running, and you don't need to upload the PDF again.
+          If it doesn't move in the next few minutes, contact support and tell them it stopped at this step.
+        </div>
+      )}
+    </>
+  );
+}
+
 export default function VerifyStep({ tenantId, report, version, onContinue }: { tenantId: string; report: Report; version: VersionDetail; onContinue: () => void }) {
   const me = useMe().data;
   const { canEdit: isAdmin } = useTenantRole(me, tenantId);  // admins and editors
@@ -185,10 +220,11 @@ export default function VerifyStep({ tenantId, report, version, onContinue }: { 
       {processing && (
         <div className="card">
           <div className="toolbar" style={{ justifyContent: "space-between", marginBottom: 10 }}>
-            <h2 style={{ margin: 0, display: "flex", alignItems: "center", gap: 10 }}><Spinner label="Processing" /> {p.label}…</h2>
+            <h2 style={{ margin: 0, display: "flex", alignItems: "center", gap: 10 }}><Spinner label="Processing" /> {version.progress?.steps.find((st) => st.state === "running")?.title ?? p.label}…</h2>
             <span className="muted small">{version.pages.length ? `${version.pages.length} pages` : version.page_count ? `${version.page_count} pages` : ""}</span>
           </div>
           <div className={`progress ${p.exact ? "" : "indeterminate"}`}><span style={{ width: `${Math.round(p.frac * 100)}%` }} /></div>
+          {version.progress && !noWorker && <BuildSteps progress={version.progress} />}
           {noWorker ? (
             <div className="callout warn" role="status" style={{ marginTop: 12 }}>
               <strong>Processing hasn't started yet.</strong> Our processing service isn't running right now, so this report is waiting in line.

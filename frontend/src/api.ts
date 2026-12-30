@@ -137,6 +137,10 @@ export interface Version {
   theme_adjustments: { token: string; from: string; to: string; reason: string }[] | null;
 }
 
+/** One step of a build, as the progress screen lists it (backend/app/progress.py). */
+export interface BuildStep { key: string; title: string; state: "done" | "running" | "todo"; detail?: string | null; done?: number; total?: number }
+export interface BuildProgress { steps: BuildStep[]; stuck: boolean; idle_minutes: number | null }
+
 export interface VersionDetail extends Version {
   jobs: Job[];
   open_blocking: number;
@@ -172,6 +176,8 @@ export interface VersionDetail extends Version {
   elapsed_seconds?: number | null;
   /** How long the current run should take in all (backend/app/estimates.py), while processing. */
   estimate_seconds?: number | null;
+  /** The run as plain steps (backend/app/progress.py), while processing. */
+  progress?: BuildProgress | null;
   /** Why the page's footer disclaimer stops publishing (unfinished, or older than Settings); null when fine. */
   disclaimer_problem?: string | null;
   /** Where the page's design came from (absent on an older API). */

@@ -184,6 +184,8 @@ class ReportVersion(Base):
     source_sha256: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, server_default="processing")
     stage: Mapped[str | None] = mapped_column(Text)
+    # when the stage text last changed (0027): how long the running step has gone without moving
+    stage_at: Mapped[datetime | None] = mapped_column(TZ, deferred=True)
     error_plain: Mapped[str | None] = mapped_column(Text)
     created_from_version_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     extraction_key: Mapped[str | None] = mapped_column(Text)
