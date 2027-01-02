@@ -9,10 +9,11 @@ import uuid
 from collections import OrderedDict
 from copy import deepcopy
 from datetime import datetime, timezone
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import defer
@@ -107,7 +108,9 @@ def _get_report(s, report_id: uuid.UUID) -> Report:
 def _get_version(s, report_id: uuid.UUID, version_id: uuid.UUID) -> ReportVersion:
     # schema_json is the full extraction. Load it only when a handler reads it.
     v = s.scalars(select(ReportVersion).options(defer(ReportVersion.schema_json))
-                  .where(ReportVersion.id == version_id, ReportVersion.report_id == report_id)).first()
+                  .join(Report, Report.id == ReportVersion.report_id)
+                  .where(ReportVersion.id == version_id, ReportVersion.report_id == report_id,
+                         Report.deleted_at.is_(None))).first()       # (a deleted report's versions go with it)
     if v is None:
         raise HTTPException(404, "Version not found.")
     return v
@@ -156,12 +159,13 @@ def report_json(r: Report, versions: list[ReportVersion], fy_label: str | None =
 
 
 @router.post("", status_code=201)
-async def upload(file: UploadFile = File(...), company_name: str = Form(...), report_type: str = Form(...),
-                 fiscal_year: str = Form(...), period: str = Form(...), currency: str = Form(...),
-                 reporting_unit: str = Form(...), period_start: str | None = Form(None),
-                 period_end: str | None = Form(None), ctx: Context = Depends(require("report.upload"))) -> dict:
+def upload(file: UploadFile = File(...), company_name: str = Form(...), report_type: str = Form(...),
+           fiscal_year: str = Form(...), period: str = Form(...), currency: str = Form(...),
+           reporting_unit: str = Form(...), period_start: str | None = Form(None),
+           period_end: str | None = Form(None), ctx: Context = Depends(require("report.upload"))) -> dict:
+    # (not async: reading a large PDF takes seconds, and would hold up every other request)
     limit = get_settings().max_upload_mb * 1024 * 1024
-    data = await file.read(limit + 1)
+    data = file.file.read(limit + 1)
     try:
         with db.session(ctx) as s:
             trial.check_upload(s, ctx)          # the free trial's days and daily PDFs
@@ -182,7 +186,7 @@ async def upload(file: UploadFile = File(...), company_name: str = Form(...), re
 
 class UploadUrlIn(BaseModel):
     filename: str
-    size_bytes: int
+    size_bytes: int = Field(gt=0)
 
 
 @router.post("/upload-url")
@@ -200,7 +204,7 @@ def upload_url(body: UploadUrlIn, ctx: Context = Depends(require("report.upload"
     except ReportError as e:
         raise _err(e) from e
     key = f"incoming/{uuid.uuid4().hex}.pdf"
-    dest = storage.direct_upload(ctx, key, limit)
+    dest = storage.direct_upload(ctx, key, limit, size=body.size_bytes)
     if dest is None:
         return {"mode": "form"}
     return {**dest, "key": key}
@@ -209,11 +213,11 @@ def upload_url(body: UploadUrlIn, ctx: Context = Depends(require("report.upload"
 _INCOMING = re.compile(r"^incoming/[0-9a-f]{32}\.pdf$")
 
 
-async def _pdf_from_request(file: UploadFile | None, incoming: str | None) -> tuple[bytes, str, str | None]:
+def _pdf_from_request(file: UploadFile | None, incoming: str | None) -> tuple[bytes, str, str | None]:
     """The uploaded PDF: sent in this request, or already uploaded straight to storage."""
     limit = get_settings().max_upload_mb * 1024 * 1024
     if file is not None:
-        return await file.read(limit + 1), file.filename or "report.pdf", None
+        return file.file.read(limit + 1), file.filename or "report.pdf", None
     if not incoming or not _INCOMING.match(incoming):
         raise HTTPException(400, "Choose a PDF to upload.")
     return b"", "report.pdf", incoming
@@ -286,11 +290,12 @@ def _refuse_a_scan(data: bytes) -> None:
 
 
 @router.post("/inspect")
-async def inspect(file: UploadFile | None = File(None), incoming: str | None = Form(None),
-                  filename: str | None = Form(None), ctx: Context = Depends(require("report.upload"))) -> dict:
-    """Step 1 of upload: store the PDF and suggest its metadata for the user to confirm."""
+def inspect(file: UploadFile | None = File(None), incoming: str | None = Form(None),
+            filename: str | None = Form(None), ctx: Context = Depends(require("report.upload"))) -> dict:
+    """Step 1 of upload: store the PDF and suggest its metadata for the user to confirm.
+    (Not async: reading a large PDF takes seconds, and would hold up every other request.)"""
     from app.extraction.detect import detect_metadata
-    data, name, key = await _pdf_from_request(file, incoming)
+    data, name, key = _pdf_from_request(file, incoming)
     if key:
         data, name = _read_incoming(ctx, key), filename or name
     try:
@@ -906,8 +911,9 @@ def thumb(report_id: uuid.UUID, version_id: uuid.UUID, ctx: Context = Depends(re
     else 404 and the list shows a placeholder."""
     from app.reports import pdf_page_key, thumb_key
     with db.session(ctx) as s:
-        sha = s.scalar(select(ReportVersion.source_sha256).where(ReportVersion.id == version_id,
-                                                                 ReportVersion.report_id == report_id))
+        sha = s.scalar(select(ReportVersion.source_sha256).join(Report, Report.id == ReportVersion.report_id)
+                       .where(ReportVersion.id == version_id, ReportVersion.report_id == report_id,
+                              Report.deleted_at.is_(None)))
     if not sha:
         raise HTTPException(404, "Not found.")
     for key in (thumb_key(sha), pdf_page_key(sha, 1)):
@@ -927,7 +933,8 @@ def page_image(report_id: uuid.UUID, version_id: uuid.UUID, page: int, zoom: flo
         row = s.execute(
             select(ReportVersion.source_sha256, SourceFile.page_count)
             .join(SourceFile, SourceFile.id == ReportVersion.source_file_id)
-            .where(ReportVersion.id == version_id, ReportVersion.report_id == report_id)
+            .join(Report, Report.id == ReportVersion.report_id)
+            .where(ReportVersion.id == version_id, ReportVersion.report_id == report_id, Report.deleted_at.is_(None))
         ).one_or_none()
     if row is None:
         raise HTTPException(404, "Version not found.")
@@ -1074,9 +1081,11 @@ def rerun(report_id: uuid.UUID, version_id: uuid.UUID, ctx: Context = Depends(re
         if v.published_at is not None:
             raise HTTPException(409, "Published versions can't be re-processed. Create a new draft.")
         # Full re-run from the PDF. Human reviews on the old schema don't carry over, so
-        # only offer it before anyone has reviewed figures on this version.
-        from app.models import FigureReview
-        if s.scalar(select(func.count()).select_from(FigureReview).where(FigureReview.version_id == v.id)):
+        # only offer it before anyone has reviewed figures on this version, or on the one it
+        # was copied from (the copy holds those decisions in its schema).
+        from app.reports import has_people_decisions
+        if has_people_decisions(v.schema_json) or s.scalar(
+                select(func.count()).select_from(FigureReview).where(FigureReview.version_id == v.id)):
             enqueue_stage(s, ctx, v, "render", force=True)
         else:
             enqueue_stage(s, ctx, v, "extract", force=True)
@@ -1414,7 +1423,7 @@ def figure_action(report_id: uuid.UUID, version_id: uuid.UUID, fid: str, body: F
 class FlagIn(BaseModel):
     fid: str | None = None
     section_id: str | None = None
-    note: str = Field(min_length=3, max_length=2000)
+    note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=2000)]
 
 
 @router.post("/{report_id}/versions/{version_id}/flags", status_code=201)
@@ -1444,7 +1453,7 @@ def reviews(report_id: uuid.UUID, version_id: uuid.UUID, ctx: Context = Depends(
 
 class CommentIn(BaseModel):
     section_id: str = Field(min_length=1, max_length=20)
-    body: str = Field(min_length=1, max_length=5000)
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
 
 
 @router.get("/{report_id}/versions/{version_id}/comments")

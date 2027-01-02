@@ -80,11 +80,30 @@ def merge(base: dict, override: dict | None) -> dict:
     return out
 
 
+# The only file a theme can name: a logo app.api.settings_routes stored. Its key is served on the
+# public site, so any other path would publish that file.
+LOGO_KEY = re.compile(r"assets/logo-[0-9a-f]{16}\.png")
+
+
+def is_logo(logo: Any) -> bool:
+    return isinstance(logo, dict) and isinstance(logo.get("key"), str) and bool(LOGO_KEY.fullmatch(logo["key"])) \
+        and isinstance(logo.get("alt") or "", str) and isinstance(logo.get("sha") or "", str)
+
+
 def validate(theme: dict) -> dict:
     """Return a cleaned theme or raise ThemeError. Client input never reaches CSS
     except through these whitelisted shapes."""
+    if theme is not None and not isinstance(theme, dict):
+        raise ThemeError("a theme is a set of named values")
     theme = {k: v for k, v in (theme or {}).items() if k != "layout"}   # retired option (one layout: the PDF's)
+    for k in ("colors", "typography", "header", "footer"):
+        if theme.get(k) is not None and not isinstance(theme[k], dict):
+            raise ThemeError(f"{k} must be a set of named values")
+        if k in theme and theme[k] is None:
+            del theme[k]
     t = merge(DEFAULT_THEME, theme)
+    if not is_logo(t["logo"]):
+        t["logo"] = None
     for k, v in t["colors"].items():
         if k not in DEFAULT_THEME["colors"]:
             raise ThemeError(f"unknown colour token {k!r}")
@@ -93,10 +112,10 @@ def validate(theme: dict) -> dict:
         t["colors"][k] = v.upper()
     for k in ("heading_font", "body_font"):
         f = t["typography"][k]
-        if f not in SYSTEM_FONTS and f not in GOOGLE_FONTS:
+        if not isinstance(f, str) or f not in SYSTEM_FONTS and f not in GOOGLE_FONTS:
             raise ThemeError(f"{k}: choose a supported font")
     size = t["typography"]["base_size"]
-    if not isinstance(size, int) or not 14 <= size <= 20:
+    if not isinstance(size, int) or isinstance(size, bool) or not 14 <= size <= 20:
         raise ThemeError("base_size must be 14–20")
     if t["spacing"] not in ("compact", "normal", "relaxed"):
         raise ThemeError("spacing must be compact, normal or relaxed")

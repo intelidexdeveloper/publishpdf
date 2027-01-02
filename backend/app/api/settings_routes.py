@@ -149,6 +149,9 @@ def _usage_dates(start: date | None, end: date | None) -> tuple[date, date]:
     """A UTC date range; unset = the last 30 days up to today."""
     today = datetime.now(timezone.utc).date()
     end = end or today
+    for d in (start, end):
+        if d is not None and not 2000 <= d.year <= 2999:
+            raise HTTPException(400, "Choose dates between the years 2000 and 2999.")
     return start or end - timedelta(days=29), end
 
 
@@ -318,10 +321,12 @@ def put_theme(body: ThemeIn, ctx: Context = Depends(require("theme.manage"))) ->
         t = theming.validate(body.theme)
     except theming.ThemeError as e:
         raise HTTPException(400, str(e)) from e
+    if body.theme.get("logo") and not t["logo"]:
+        raise HTTPException(400, "That isn't a logo of this workspace. Upload the logo instead.")
     with db.session(ctx) as s:
         st = settings_for(s, ctx)
-        if st.theme and st.theme.get("logo") and not t.get("logo"):
-            t["logo"] = st.theme["logo"]          # logo is managed by its own endpoint
+        # the logo is managed by its own endpoint: what the theme sent says about it is never used
+        t["logo"] = theming.validate(st.theme or {})["logo"]
         before = {"theme": st.theme, "mode": st.theme_mode}
         st.theme, st.theme_mode = t, body.mode
         audit.record(s, ctx, "theme.changed", target_type="tenant_settings", target_id=ctx.tenant_id,
@@ -397,8 +402,8 @@ def _store_logo(s, ctx: Context, png: bytes, alt: str | None) -> dict:
 
 
 @router.post("/theme/logo")
-async def upload_logo(file: UploadFile = File(...), ctx: Context = Depends(require("theme.manage"))) -> dict:
-    data = await file.read(analyze.LOGO_MAX_BYTES + 1)   # one byte over, so too big is told as too big
+def upload_logo(file: UploadFile = File(...), ctx: Context = Depends(require("theme.manage"))) -> dict:
+    data = file.file.read(analyze.LOGO_MAX_BYTES + 1)   # one byte over, so too big is told as too big
     try:
         png, _ = analyze.validate_logo(data)
     except analyze.FetchError as e:
@@ -433,9 +438,8 @@ def delete_logo(ctx: Context = Depends(require("theme.manage"))) -> dict:
 def get_logo(ctx: Context = Depends(require("report.view"))):
     from fastapi.responses import Response
     with db.session(ctx) as s:
-        t = settings_for(s, ctx).theme or {}
-    logo = t.get("logo")
-    if not logo:
+        logo = (settings_for(s, ctx).theme or {}).get("logo")
+    if not theming.is_logo(logo):
         raise HTTPException(404, "No logo.")
     return Response(storage.get(ctx, logo["key"]), media_type="image/png")
 
@@ -765,7 +769,7 @@ def analytics_connection(ctx: Context = Depends(require("report.view"))) -> dict
 
 
 @router.get("/analytics/stats")
-def analytics_stats(days: int = 30, ctx: Context = Depends(require("report.view"))) -> dict:
+def analytics_stats(days: int = Query(30), ctx: Context = Depends(require("report.view"))) -> dict:
     """Visits to the workspace's published site. Views: pages people opened (each reload counts).
     Visitors: different people, each counted once a day (app.public.visitor_id: a person who comes
     back on another day counts again). Visits logged before visitor codes have none and are only views."""

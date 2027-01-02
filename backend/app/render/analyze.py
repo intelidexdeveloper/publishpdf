@@ -14,9 +14,12 @@ import io
 import ipaddress
 import re
 import socket
+import time
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from html.parser import HTMLParser
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlunparse
 
 import httpx
 from PIL import Image
@@ -25,6 +28,8 @@ from app.render import theme as theming
 
 MAX_BYTES = 2 * 1024 * 1024
 TIMEOUT = 8.0
+TOTAL_TIMEOUT = 20.0           # a site that sends its page a few bytes at a time is given up on
+TRANSPORT: httpx.BaseTransport | None = None     # (tests answer here)
 PDF_SAMPLE_PAGES = 8          # pages to read for colours/fonts, spread across the report
 PDF_SAMPLE_DPI = 96           # render resolution: enough to pick up real brand colours and tints
 UA = "PublishPDF-ThemeBot/1.0 (+theme proposal; one-off fetch requested by the site owner)"
@@ -34,28 +39,69 @@ class FetchError(Exception):
     pass
 
 
-def _public_host(host: str) -> None:
+_NAT64 = ipaddress.ip_network("64:ff9b::/96")
+
+
+def _is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """An address on the open internet. (is_global is false for private, loopback, link-local and
+    shared ranges such as 100.64.0.0/10.) An IPv6 address that carries an IPv4 one is as public
+    as that one."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        inner = ip.ipv4_mapped or ip.sixtofour or (ip.teredo[1] if ip.teredo else None)
+        if inner is None and ip in _NAT64:
+            inner = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if inner is not None:
+            return _is_public(inner)
+    return ip.is_global and not (ip.is_multicast or ip.is_reserved or ip.is_unspecified)
+
+
+def _public_host(host: str) -> str:
+    """The host's address, once all of them are public. The caller connects to this very address:
+    looking the name up again could give another one (an attacker's DNS answers as it likes)."""
     try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror as e:
+        infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    except (socket.gaierror, UnicodeError) as e:
         raise FetchError(f"Couldn't find {host}. Check the address.") from e
-    for info in infos:
-        ip = ipaddress.ip_address(info[4][0])
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
-            raise FetchError("That address points to a private network and can't be fetched.")
+    found = [str(info[4][0]).split("%")[0] for info in infos]
+    if not found or not all(_is_public(ipaddress.ip_address(a)) for a in found):
+        raise FetchError("That address points to a private network and can't be fetched.")
+    return found[0]
+
+
+@contextmanager
+def _unreachable(host: str) -> Iterator[None]:
+    try:
+        yield
+    except (httpx.HTTPError, httpx.InvalidURL) as e:
+        raise FetchError(f"Couldn't read {host}. Check the address, or try again in a moment.") from e
 
 
 def safe_get(url: str, *, accept: str = "text/html,text/css,*/*") -> tuple[str, bytes, str]:
     """Returns (final_url, body, content_type)."""
+    deadline = time.monotonic() + TOTAL_TIMEOUT
     for _ in range(4):
-        u = urlparse(url)
+        try:
+            u = urlparse(url)
+            port = u.port
+        except ValueError as e:
+            raise FetchError("That isn't a valid web address.") from e
         if u.scheme not in ("http", "https") or not u.hostname:
             raise FetchError("Only http:// and https:// addresses can be used.")
-        if u.port not in (None, 80, 443):
+        if port not in (None, 80, 443):
             raise FetchError("Only standard web ports are allowed.")
-        _public_host(u.hostname)
-        with httpx.Client(timeout=TIMEOUT, follow_redirects=False, headers={"User-Agent": UA, "Accept": accept}) as c:
-            with c.stream("GET", url) as r:
+        ip = _public_host(u.hostname)
+        try:
+            host = u.hostname.encode("ascii").decode() if u.hostname.isascii() else u.hostname.encode("idna").decode()
+        except UnicodeError as e:
+            raise FetchError("That isn't a valid web address.") from e
+        # Connect to the address just checked; the site is still asked for (and, over https, its
+        # certificate checked) by its name. No proxy from the environment: it would look the name up.
+        at = urlunparse((u.scheme, (f"[{ip}]" if ":" in ip else ip) + (f":{port}" if port else ""), u.path or "/",
+                         u.params, u.query, ""))
+        named = f"[{host}]" if ":" in host else host
+        with httpx.Client(timeout=TIMEOUT, follow_redirects=False, trust_env=False, transport=TRANSPORT, headers={
+                "User-Agent": UA, "Accept": accept, "Host": named + (f":{port}" if port else "")}) as c, _unreachable(u.hostname):
+            with c.stream("GET", at, extensions={"sni_hostname": host}) as r:
                 if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
                     url = urljoin(url, r.headers["location"])
                     continue
@@ -66,6 +112,8 @@ def safe_get(url: str, *, accept: str = "text/html,text/css,*/*") -> tuple[str, 
                     buf.extend(chunk)
                     if len(buf) > MAX_BYTES:
                         raise FetchError("The page is too large to analyse.")
+                    if time.monotonic() > deadline:
+                        raise FetchError("The site took too long to answer.")
                 return url, bytes(buf), r.headers.get("content-type", "")
     raise FetchError("Too many redirects.")
 
@@ -241,6 +289,8 @@ LOGO_TYPES = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}
 # The logo limit, in decimal MB as a computer's file browser shows sizes (frontend formatSize),
 # so a file Finder calls "1.8 MB" is under a "2 MB" limit here too.
 LOGO_MAX_BYTES = 2_000_000
+# ...and in pixels: a small file can hold an enormous picture, which takes 4 bytes of memory a pixel.
+LOGO_MAX_PIXELS = 16_000_000
 
 
 def validate_logo(data: bytes, ctype: str = "") -> tuple[bytes, str]:
@@ -249,9 +299,14 @@ def validate_logo(data: bytes, ctype: str = "") -> tuple[bytes, str]:
         raise FetchError(f"This logo is {len(data) / 1e6:.1f} MB. The limit is {LOGO_MAX_BYTES // 1_000_000} MB: "
                          "save it smaller (for example as a PNG under 1000 px wide) and try again.")
     try:
-        im = Image.open(io.BytesIO(data))
+        im = Image.open(io.BytesIO(data), formats=list(LOGO_TYPES))
         fmt = im.format
+        if im.width * im.height > LOGO_MAX_PIXELS:          # (read from the file's header)
+            raise FetchError(f"This logo is {im.width} × {im.height} pixels, which is too large. "
+                             "Save it under 1000 px wide and try again.")
         im.load()
+    except FetchError:
+        raise
     except Exception as e:  # noqa: BLE001
         raise FetchError("The logo must be a PNG, JPEG or WebP image.") from e
     if fmt not in LOGO_TYPES:

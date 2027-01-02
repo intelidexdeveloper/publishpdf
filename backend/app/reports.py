@@ -581,8 +581,10 @@ def validate_metadata(meta: dict[str, Any]) -> dict[str, Any]:
         if v:
             d = parse_date(str(v))
             if not d or d.precision != "day":
-                raise ReportError(f"{k.replace('_', ' ').capitalize()} must be a date.")
+                raise ReportError(f"{k.replace('_', ' ').capitalize()} must be a date.", field=k)
             out[k] = d.iso
+    if out.get("period_start", "") > out.get("period_end", "9999-12-31"):
+        raise ReportError("The period can't end before it starts.", field="period_end")
     return out
 
 
@@ -662,6 +664,30 @@ def set_fiscal_year_label(s: Session, report_id: uuid.UUID, label: str | None) -
         with s.begin_nested():
             s.execute(sql_text("UPDATE reports SET fiscal_year_label = :label WHERE id = :id"),
                       {"label": label, "id": report_id})
+    except DBAPIError:
+        pass
+
+
+def period_dates(s: Session, report_id: uuid.UUID) -> dict[str, str]:
+    """The reporting period's first and last day as the person gave them ({} for none, and while
+    migration 0028 hasn't been applied yet)."""
+    from sqlalchemy.exc import DBAPIError
+    try:
+        with s.begin_nested():
+            row = s.execute(text("SELECT period_start, period_end FROM reports WHERE id = :id"), {"id": report_id}).first()
+    except DBAPIError:
+        return {}
+    return {k: d.isoformat() for k, d in zip(("period_start", "period_end"), row or ()) if d}
+
+
+def set_period_dates(s: Session, report_id: uuid.UUID, meta: dict[str, Any]) -> None:
+    """Keep the dates beside the period (the newest upload's). Skipped while migration 0028
+    hasn't been applied yet."""
+    from sqlalchemy.exc import DBAPIError
+    try:
+        with s.begin_nested():
+            s.execute(text("UPDATE reports SET period_start = CAST(:a AS date), period_end = CAST(:b AS date) WHERE id = :id"),
+                      {"a": meta.get("period_start"), "b": meta.get("period_end"), "id": report_id})
     except DBAPIError:
         pass
 
@@ -841,6 +867,7 @@ def create_version(s: Session, ctx: Context, src: SourceFile, raw_meta: dict[str
         for k in ("company_name", "currency", "reporting_unit"):
             setattr(report, k, meta[k])
     set_fiscal_year_label(s, report.id, meta["fiscal_year_label"])
+    set_period_dates(s, report.id, meta)
     version_no = (s.scalar(select(func.max(ReportVersion.version_no)).where(ReportVersion.report_id == report.id)) or 0) + 1
     v = ReportVersion(tenant_id=tenant_id, report_id=report.id, version_no=version_no, source_file_id=src.id,
                       source_sha256=src.sha256, status="processing", stage="queued", created_by=ctx.user_id,
@@ -957,6 +984,14 @@ def open_blocking(s: Session, vid: uuid.UUID) -> int:
     return s.scalar(select(func.count()).select_from(ValidationIssue).where(
         ValidationIssue.version_id == vid, ValidationIssue.run_no == run,
         ValidationIssue.severity == "blocking", ValidationIssue.status == "open")) or 0
+
+
+def has_people_decisions(schema: dict | None) -> bool:
+    """Whether a person corrected, confirmed or dropped anything in this document. Reading the PDF
+    again would lose it, so the page is then only built and checked again."""
+    schema = schema or {}
+    return bool(schema.get("acknowledged")) or (schema.get("metadata") or {}).get("title_source") == "person" \
+        or any(f.get("edited") or (f.get("review") or {}).get("by") for f in (schema.get("figures") or {}).values())
 
 
 def _require_draft(v: ReportVersion) -> None:
@@ -1113,6 +1148,8 @@ def flag_figure(s: Session, ctx: Context, v: ReportVersion, fid: str | None, sec
     f = schema.get("figures", {}).get(fid) if fid else None
     if fid and f is None:
         raise ReportError("That figure doesn't exist in this version.", 404)
+    if section_id and not any(x.get("id") == section_id for x in schema.get("sections", [])):
+        raise ReportError("That section doesn't exist in this version.", 404)
     issue = ValidationIssue(tenant_id=ctx.tenant_id, version_id=v.id, run_no=latest_run_no(s, v.id),
                             check_name="reviewer_flag", severity="blocking", fid=fid,
                             page=f["source"]["page"] if f else None, section_id=(f or {}).get("section_id") or section_id,
@@ -1284,6 +1321,13 @@ def new_draft_from(s: Session, ctx: Context, v: ReportVersion, *, design_only: b
                        landing=v.landing, edition=v.edition)
     s.add(nv)
     s.flush()
+    # A colleague's open flags come along: a copy of a flagged draft is no way around them.
+    for i in s.scalars(select(ValidationIssue).where(ValidationIssue.version_id == v.id,
+                                                     ValidationIssue.check_name == "reviewer_flag",
+                                                     ValidationIssue.status == "open")).all():
+        s.add(ValidationIssue(tenant_id=i.tenant_id, version_id=nv.id, run_no=0, check_name=i.check_name,
+                              severity=i.severity, fid=i.fid, page=i.page, section_id=i.section_id, bbox=i.bbox,
+                              message=i.message, actual=i.actual))
     audit.record(s, ctx, "report.draft_created", target_type="report_version", target_id=nv.id,
                  after={"from_version": v.version_no, "version": no})
     enqueue_stage(s, ctx, nv, "render", design_only=design_only)
@@ -1542,10 +1586,10 @@ def report_status(report: Report, latest: ReportVersion | None) -> str:
     if latest is None:
         return "Processing"
     live_id = report.live_version_id
-    if live_id is not None and latest.id != live_id and latest.status not in ("superseded",):
+    if live_id is not None and latest.id != live_id and latest.published_at is None:
         return "Draft changes"
-    if live_id is not None and latest.id == live_id:
-        return "Live"
+    if live_id is not None:
+        return "Live"           # (also after a rollback: an older version is live, the newest one replaced)
     return STATUS_LABEL.get(latest.status, latest.status)
 
 
