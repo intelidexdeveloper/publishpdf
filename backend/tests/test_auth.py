@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import timedelta
 from urllib.parse import parse_qs, urlparse
 
-import pyotp
 import pytest
 from sqlalchemy import select, text
 
@@ -11,7 +10,7 @@ from app import db, emailer
 from app.models import AuditEntry, LoginToken, Membership
 from app.security.auth import hash_token
 from app.tenancy import Role, system_context
-from tests.conftest import add_member, complete_mfa, last_link, make_tenant, make_user, sign_in, totp_secret
+from tests.conftest import add_member, complete_mfa, fresh_code, last_link, make_tenant, make_user, sign_in
 
 
 def test_magic_link_sign_in_for_reviewer_needs_no_mfa(client):
@@ -90,7 +89,7 @@ def test_enrolled_admin_must_pass_mfa_on_each_new_session(client):
     r = client.get(f"/api/tenants/{t.id}")
     assert r.status_code == 403 and r.json()["detail"] == "mfa_required"
     assert client.post("/api/auth/mfa/verify",
-                       json={"code": pyotp.TOTP(totp_secret(u.email)).now()}).status_code == 200
+                       json={"code": fresh_code(u.email)}).status_code == 200
     assert client.get(f"/api/tenants/{t.id}").status_code == 200
 
 

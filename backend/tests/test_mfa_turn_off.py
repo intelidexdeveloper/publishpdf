@@ -18,7 +18,7 @@ from app import db, emailer
 from app.config import get_settings
 from app.models import AuditEntry, User
 from app.tenancy import Role, system_context
-from tests.conftest import add_member, last_link, make_tenant, make_user, sign_in
+from tests.conftest import add_member, fresh_code, last_link, make_tenant, make_user, sign_in
 
 
 def _new_session(client, user) -> None:
@@ -70,7 +70,7 @@ def test_turning_on_returns_ten_recovery_codes(client):
 
 def test_turn_off_with_the_app_code(client):
     u, secret, _ = _reviewer_with_2fa(client)
-    r = client.post("/api/auth/mfa/disable", json={"code": pyotp.TOTP(secret).now(), "via": "app"})
+    r = client.post("/api/auth/mfa/disable", json={"code": fresh_code(u.email, secret), "via": "app"})
     assert r.status_code == 200, r.text
     me = client.get("/api/auth/me").json()
     assert not me["mfa"]["enrolled"] and not me["mfa"]["required"] and me["mfa"]["recovery_codes_left"] is None
@@ -105,7 +105,7 @@ def test_turn_off_needs_a_session_past_two_factor(client):
     u, secret, _ = _reviewer_with_2fa(client)
     _new_session(client, u)                              # signed in, second step not done
     for path in ("/api/auth/mfa/disable", "/api/auth/mfa/recovery-codes"):
-        r = client.post(path, json={"code": pyotp.TOTP(secret).now(), "via": "app"})
+        r = client.post(path, json={"code": fresh_code(u.email, secret), "via": "app"})
         assert r.status_code == 403 and r.json()["detail"] == "mfa_required"
     assert client.post("/api/auth/mfa/email-code").status_code == 403
 
@@ -125,7 +125,7 @@ def test_a_recovery_code_signs_in_once(client):
 
 def test_new_recovery_codes_replace_the_old_ones(client):
     u, secret, old = _reviewer_with_2fa(client)
-    r = client.post("/api/auth/mfa/recovery-codes", json={"code": pyotp.TOTP(secret).now(), "via": "app"})
+    r = client.post("/api/auth/mfa/recovery-codes", json={"code": fresh_code(u.email, secret), "via": "app"})
     assert r.status_code == 200, r.text
     new = r.json()["recovery_codes"]
     assert len(new) == 10 and not set(new) & set(old)
@@ -146,7 +146,7 @@ def test_accounts_set_up_before_recovery_codes_still_work(client):
         from datetime import datetime, timezone
         row.totp_enabled_at = datetime.now(timezone.utc)
     _new_session(client, u)
-    assert client.post("/api/auth/mfa/verify", json={"code": pyotp.TOTP(secret).now()}).status_code == 200
+    assert client.post("/api/auth/mfa/verify", json={"code": fresh_code(u.email, secret)}).status_code == 200
     assert client.get("/api/auth/me").json()["mfa"]["recovery_codes_left"] == 0
     client.post("/api/auth/mfa/email-code")
     r = client.post("/api/auth/mfa/recovery-codes", json={"code": _last_security_code(u.email), "via": "email"})
@@ -162,7 +162,7 @@ def test_admin_whose_role_requires_2fa_is_asked_to_set_it_up_again(client):
     client.post("/api/auth/verify", json={"token": last_link(u.email, "/auth/verify")})
     secret, _ = _turn_on(client)
     assert client.post("/api/auth/mfa/disable",
-                       json={"code": pyotp.TOTP(secret).now(), "via": "app"}).status_code == 200
+                       json={"code": fresh_code(u.email, secret), "via": "app"}).status_code == 200
     assert client.get(f"/api/tenants/{t.id}").status_code == 200
     _new_session(client, u)
     r = client.get(f"/api/tenants/{t.id}")
