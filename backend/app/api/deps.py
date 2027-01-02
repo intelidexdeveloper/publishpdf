@@ -37,13 +37,17 @@ def _address(text: str) -> str | None:
     return str(ip)
 
 
+def _through_dashboard(request: Request) -> bool | None:
+    """Whether the request shows the dashboard host's secret (None: no secret is set here)."""
+    secret = get_settings().trusted_proxy_secret
+    return secrets.compare_digest(request.headers.get("x-ppdf-proxy", "").encode(), secret.encode()) if secret else None
+
+
 def client_ip(request: Request) -> str | None:
     """The visitor's address as our own proxies saw it (TRUSTED_PROXY_HOPS), never as the request
     claims it: sign-up and code limits count by it."""
-    cfg = get_settings()
-    hops, chain = cfg.trusted_proxy_hops, _forwarded(request)
-    if hops and cfg.trusted_proxy_secret and not secrets.compare_digest(
-            request.headers.get("x-ppdf-proxy", "").encode(), cfg.trusted_proxy_secret.encode()):
+    hops, chain = get_settings().trusted_proxy_hops, _forwarded(request)
+    if hops and _through_dashboard(request) is False:
         hops = 1
     if hops and chain and (found := _address(chain[-min(hops, len(chain))])):
         return found
@@ -51,7 +55,11 @@ def client_ip(request: Request) -> str | None:
 
 
 def peer_ip(request: Request) -> str | None:
-    """The machine that connected to our host: the last proxy's word, which nobody can make up."""
+    """The machine that connected to our host: the last proxy's word, which nobody can make up. None
+    when that is the dashboard's host itself: everyone comes through it, so a limit on it would let
+    a few people use up everyone's sign-ins, and client_ip is certain then."""
+    if _through_dashboard(request):
+        return None
     chain = _forwarded(request)
     if get_settings().trusted_proxy_hops and chain and (found := _address(chain[-1])):
         return found

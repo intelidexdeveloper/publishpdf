@@ -341,7 +341,7 @@ def _sweep(client: TestClient, paths: dict, fill: dict[str, str]) -> list[str]:
     """Every route with every kind of bad value in each place it takes one; the ones that failed."""
     import json
     failed, schemas = [], client.app.openapi()["components"]["schemas"]
-    skip = ("/logout", "/razorpay/webhook")
+    skip = ("/logout", "/razorpay/webhook", "_for_test")       # (another test adds a route that fails on purpose)
 
     def bodies(op):
         ref = (((op.get("requestBody") or {}).get("content") or {}).get("application/json") or {}).get("schema") or {}

@@ -45,11 +45,15 @@ def _other_account(e: OtherAccount) -> JSONResponse:
     return JSONResponse({"detail": str(e), "field": "other_account"}, status_code=409)
 
 
+def _asked(response: Response, email: str) -> None:
+    """This browser asked for the link sent to `email` (whether or not it has an account: the answer never says)."""
+    response.set_cookie(ASKED_COOKIE, auth.asked_here(email), httponly=True, secure=get_settings().cookie_secure,
+                        samesite="lax", max_age=max(get_settings().magic_link_ttl_minutes, 15) * 60, path="/api/auth")
+
+
 @router.post("/login", status_code=202)
 def login(body: LoginIn, request: Request, response: Response) -> dict[str, str | None]:
-    # (whether or not the email has an account: the answer never says)
-    response.set_cookie(ASKED_COOKIE, auth.asked_here(body.email), httponly=True, secure=get_settings().cookie_secure,
-                        samesite="lax", max_age=get_settings().magic_link_ttl_minutes * 60, path="/api/auth")
+    _asked(response, body.email)
     dev_link = auth.request_magic_link(body.email, client_ip(request))
     out: dict[str, str | None] = {"message": "If that email has an account, a sign-in link is on its way."}
     if dev_link:
@@ -74,7 +78,8 @@ class SignupIn(BaseModel):
 
 
 @router.post("/code", status_code=202)
-def request_code(body: CodeRequestIn, request: Request) -> dict:
+def request_code(body: CodeRequestIn, request: Request, response: Response) -> dict:
+    _asked(response, body.email)            # (the email's link then signs in here without asking)
     try:
         dev_code = auth.request_email_code(body.email, client_ip(request), peer_ip(request))
     except SignupRefused as e:
@@ -144,9 +149,15 @@ def create_workspace(body: WorkspaceIn, request: Request, state: AuthState = Dep
 
 @router.post("/verify")
 def verify(body: TokenIn, request: Request, response: Response, current: AuthState | None = Depends(auth_state)):
+    by = {"current": current, "asked": request.cookies.get(ASKED_COOKIE), "confirmed": body.switch}
     try:
-        token = auth.consume_magic_link(body.token, client_ip(request), request.headers.get("user-agent"), current=current,
-                                        asked=request.cookies.get(ASKED_COOKIE), confirmed=body.switch)
+        if body.token.startswith(auth.CODE_LINK):
+            r = auth.use_code_link(body.token, client_ip(request), request.headers.get("user-agent"), **by)
+            if r.session_token is None:
+                return {"status": "needs_profile", "signup_token": r.signup_token}
+            token = r.session_token
+        else:
+            token = auth.consume_magic_link(body.token, client_ip(request), request.headers.get("user-agent"), **by)
     except OtherAccount as e:
         return _other_account(e)
     except AuthError as e:

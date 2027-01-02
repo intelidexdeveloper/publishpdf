@@ -187,6 +187,22 @@ def test_calling_the_api_directly_is_limited_by_the_address_it_cant_make_up(monk
     assert r.status_code == 202
 
 
+def test_visitors_of_the_dashboard_dont_share_one_limit(monkeypatch):
+    """They all come from the dashboard's host: with the secret set, each counts for themselves only."""
+    monkeypatch.setattr(get_settings(), "trusted_proxy_secret", "s3cret")
+    monkeypatch.setattr(get_settings(), "codes_per_ip_per_hour", 2)
+    monkeypatch.setattr(get_settings(), "codes_per_peer_per_hour", 4)
+
+    def ask(visitor, secret="s3cret"):
+        return browser().post("/api/auth/code", json={"email": f"{uniq()}@example.com"}, headers={
+            "x-forwarded-for": f"{visitor}, 76.76.21.9", "x-ppdf-proxy": secret}).status_code
+    me = ip()
+    assert [ask(ip()) for _ in range(8)] == [202] * 8 and [ask(me) for _ in range(3)] == [202, 202, 429]
+    for wrong_one in ("", "$TRUSTED_PROXY_SECRET", "S3cret"):
+        assert ask(ip(), wrong_one) in (202, 429)
+    assert [ask(ip(), "guess") for _ in range(3)] == [429] * 3
+
+
 def test_requests_sent_together_dont_get_past_the_limit(monkeypatch):
     monkeypatch.setattr(get_settings(), "codes_per_ip_per_hour", 5)
     me = ip()
@@ -276,6 +292,121 @@ def test_a_code_asked_for_on_one_network_works_on_another():
     u = make_user()
     auth.request_email_code(u.email, ip())
     assert auth.verify_email_code(u.email, last_code(u.email), ip(), None).session_token
+
+
+def emailed_link(email: str) -> str:
+    return last_link(email, "/auth/verify")
+
+
+def test_many_strangers_cant_keep_someone_out_on_a_new_network():
+    """Every code strangers ask for is emailed with a link that works: at the limit there is one in the inbox."""
+    u, laptop, phone = make_user(), ip(), ip()
+    for here in (laptop, phone):                # (signing in once doesn't use up the next time)
+        for i in range(auth.CODE_RATE_LIMIT_ALL):
+            auth.request_email_code(u.email, ip())
+        with pytest.raises(AuthError, match="newest email"):
+            auth.request_email_code(u.email, here)
+        for i in range(auth.STRANGER_ATTEMPTS + 5):
+            outcome(lambda i=i: auth.verify_email_code(u.email, wrong(last_code(u.email), i + 1), ip(), None))
+        # the codes are emailed with the link; the email at the limit is the newest one
+        assert auth.use_code_link(emailed_link(u.email), here, None, confirmed=True).session_token
+        auth.request_email_code(u.email, here)               # and codes can be asked for again
+        assert auth.verify_email_code(u.email, last_code(u.email), here, None).session_token
+
+
+def test_the_links_of_the_limit_outlive_it():
+    """However old the codes that count, the link of each still works."""
+    u = make_user()
+    for _ in range(auth.CODE_RATE_LIMIT_ALL):
+        auth.request_email_code(u.email, ip())
+    token = emailed_link(u.email)
+
+    def age(minutes):
+        with db.session(system_context()) as s:
+            s.execute(text("UPDATE email_codes SET created_at = now() - make_interval(mins => :m), "
+                           "expires_at = now() - make_interval(mins => :m - 10) WHERE email = :e"), {"m": minutes, "e": u.email})
+    age(14)
+    with pytest.raises(AuthError):
+        auth.request_email_code(u.email, ip())
+    age(16)
+    auth.request_email_code(u.email, ip())
+    with pytest.raises(AuthError, match="expired"):
+        auth.use_code_link(token, ip(), None, confirmed=True)
+    age(14)
+    assert auth.use_code_link(token, ip(), None, confirmed=True).session_token
+
+
+def test_a_codes_link_works_once_and_cant_be_made_up():
+    u, other = make_user(), make_user()
+    auth.request_email_code(u.email, ip())
+    auth.request_email_code(other.email, ip())
+    token, theirs = emailed_link(u.email), emailed_link(other.email)
+    head, row, mac = token.split(".")
+    for bad in (f"{head}.{row}.{'0' * 64}", f"{head}.{row}.", f"{head}.{row}", f"{head}.{row}.{theirs.split('.')[2]}", "code.",
+                f"{head}.{uuid.uuid4().hex}.{mac}", f"{token}x", f"{head}.{row}.\u00e9", "code.\x00.\x00"):
+        assert isinstance(outcome(lambda bad=bad: auth.use_code_link(bad, ip(), None, confirmed=True)), AuthError), bad
+    got = at_once(lambda _: outcome(lambda: auth.use_code_link(token, ip(), None, confirmed=True)), range(6))
+    assert sum(not isinstance(r, AuthError) for r in got) == 1
+    # once signed in, neither the code nor an older email's link works
+    auth.request_email_code(other.email, ip())
+    assert auth.verify_email_code(other.email, last_code(other.email), ip(), None).session_token
+    assert isinstance(outcome(lambda: auth.use_code_link(theirs, ip(), None, confirmed=True)), AuthError)
+
+
+def test_a_codes_link_asks_whose_account_it_opens(client):
+    u, mallory = make_user(), make_user()
+    asker = browser(ip())
+    assert asker.post("/api/auth/code", json={"email": mallory.email}).status_code == 202
+    token = emailed_link(mallory.email)
+    sign_in(client, u)
+    r = client.post("/api/auth/verify", json={"token": token})
+    assert r.status_code == 409 and r.json()["field"] == "other_account"
+    assert client.get("/api/auth/me").json()["user"]["email"] == u.email
+    assert asker.post("/api/auth/verify", json={"token": token}).json() == {"status": "signed_in"}
+
+
+def test_a_codes_link_doesnt_skip_two_factor(client):
+    u = make_user()
+    sign_in(client, u)
+    client.post("/api/auth/mfa/enroll")
+    auth.request_email_code(u.email, ip())
+    c = browser()
+    with db.session(system_context()) as s:
+        s.execute(text("UPDATE users SET totp_enabled_at = now() WHERE id = :u"), {"u": u.id})
+    assert c.post("/api/auth/verify", json={"token": emailed_link(u.email), "switch": True}).status_code == 200
+    me = c.get("/api/auth/me").json()
+    assert me["mfa"]["enrolled"] and not me["fully_authenticated"]
+
+
+def test_a_codes_link_opens_a_new_account_once_finished():
+    email, c = f"{uniq()}@example.com", browser(ip())
+    c.post("/api/auth/code", json={"email": email})
+    r = c.post("/api/auth/verify", json={"token": emailed_link(email)}).json()
+    assert r["status"] == "needs_profile"
+    done = c.post("/api/auth/signup", json={"signup_token": r["signup_token"], "name": "A", "company": uniq("Co")})
+    assert done.status_code == 200 and done.json()["status"] == "signed_in", done.text
+
+
+def test_a_network_others_used_up_still_lets_account_holders_in(monkeypatch):
+    monkeypatch.setattr(get_settings(), "codes_per_ip_per_hour", 3)
+    u, here = make_user(), ip()
+    c = browser(here)
+    for _ in range(3):
+        c.post("/api/auth/code", json={"email": f"{uniq()}@example.com"})
+    nobody = f"{uniq()}@example.com"
+    a, b = (c.post("/api/auth/code", json={"email": e}) for e in (u.email, nobody))
+    assert a.status_code == b.status_code == 429 and a.json() == b.json()       # (who has an account isn't told)
+    assert not any(m.to == nobody for m in emailer.OUTBOX)
+    assert browser(here).post("/api/auth/verify", json={"token": emailed_link(u.email), "switch": True}).status_code == 200
+
+
+def test_strangers_dont_use_up_the_security_codes_of_someone_signed_in(client):
+    u = make_user()
+    sign_in(client, u)
+    for _ in range(auth.CODE_RATE_LIMIT_ALL):
+        auth.request_email_code(u.email, ip())
+    got = [client.post("/api/auth/mfa/email-code").status_code for _ in range(auth.CODE_RATE_LIMIT + 1)]
+    assert got[:-1] == [202] * auth.CODE_RATE_LIMIT and got[-1] >= 400
 
 
 def test_a_stranger_cant_use_up_someones_sign_in_links():

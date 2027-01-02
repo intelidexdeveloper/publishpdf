@@ -40,7 +40,8 @@ yopmail.net emailfake.com fakemailgenerator.com luxusmail.org dropmail.me 1secma
 """.split())
 
 
-TOO_MANY_CODES = "Too many codes requested from your network. Wait an hour and try again."
+TOO_MANY_CODES = ("Too many codes requested from your network. If you already have an account, we've emailed you a "
+                  "sign-in link instead. If not, wait an hour and try again.")
 TOO_MANY_SIGNUPS = ("Too many new accounts from your network today. Try again tomorrow, "
                     "or ask a colleague to invite you to their workspace.")
 

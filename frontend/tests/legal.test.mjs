@@ -62,3 +62,13 @@ test("the policy pages are taken over in place, are not workspace names, and are
   }
   assert.equal(enter.firstRenderIsPrerendered("/legal/other"), false);
 });
+
+test("Vercel tells the API that a request came through it, before sending it there", () => {
+  const vercel = JSON.parse(readFileSync(new URL("../vercel.json", import.meta.url), "utf8"));
+  const [rule] = vercel.routes;
+  const [header] = rule.transforms;
+  for (const p of ["/api/auth/code", "/api/auth/signup/"]) assert.match(p, new RegExp(`^${rule.src}$`));
+  assert.equal(rule.continue, true);
+  assert.deepEqual([header.type, header.op, header.target.key, header.args], ["request.headers", "set", "x-ppdf-proxy", "$TRUSTED_PROXY_SECRET"]);
+  assert.deepEqual(header.env, ["TRUSTED_PROXY_SECRET"]);
+});

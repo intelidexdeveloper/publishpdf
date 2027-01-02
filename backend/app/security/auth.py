@@ -110,6 +110,12 @@ def asked_here(email: str) -> str:
     return hmac.new(get_settings().app_secret_key.encode(), f"link:{normalize_email(email)}".encode(), hashlib.sha256).hexdigest()
 
 
+def _asked_by(email: str, asked: str | None, current: AuthState | None) -> bool:
+    """Whether this browser asked for the link (asked_here's cookie) or is signed in as the same person."""
+    return bool(asked and hmac.compare_digest(asked.encode(), asked_here(email).encode())) \
+        or (current is not None and current.user.email == email)
+
+
 def consume_magic_link(token: str, ip: str | None, user_agent: str | None, *, current: AuthState | None = None,
                        asked: str | None = None, confirmed: bool = False) -> str:
     """Exchange a magic-link token for a new session token. OtherAccount (and the link still works)
@@ -120,8 +126,7 @@ def consume_magic_link(token: str, ip: str | None, user_agent: str | None, *, cu
             email = s.scalar(select(User.email).join(LoginToken, LoginToken.user_id == User.id)
                              .where(LoginToken.token_hash == hash_token(token), LoginToken.used_at.is_(None),
                                     LoginToken.expires_at > func.now()))
-            if email is not None and not (asked and hmac.compare_digest(asked, asked_here(email))) \
-                    and not (current is not None and current.user.email == email):
+            if email is not None and not _asked_by(email, asked, current):
                 raise OtherAccount(email, current.user.email if current else None)
         user_id = s.execute(text("""
             UPDATE login_tokens SET used_at = now()
@@ -239,29 +244,64 @@ def _code_hash(email: str, code: str) -> str:
 
 def _check_code_rate(s: Session, email: str, ip: str | None) -> None:
     """Each address may ask for a few codes, so a stranger asking for someone's codes doesn't use up
-    theirs. All addresses together are limited too (an inbox isn't to be flooded), except one this
-    person has signed in from before: nobody can keep them out."""
+    theirs. All addresses together are limited too (an inbox isn't to be flooded, nor its codes
+    guessed by many machines), except one this person has signed in from before.
+
+    Nobody is kept out by it: a code counts until the person signs in, and each one counted was
+    emailed with a link that works as long as it counts (_code_link). So at the limit, the
+    newest email in the inbox signs them in, from anywhere."""
     from app.models import EmailCode
 
     limits.one_at_a_time(s, f"email-code:{email}")
     recent, own = s.execute(select(func.count(), func.count().filter(EmailCode.ip.is_not_distinct_from(ip))).where(
-        EmailCode.email == email, EmailCode.created_at > _now() - LOGIN_RATE_WINDOW)).one()
+        EmailCode.email == email, EmailCode.used_at.is_(None), EmailCode.created_at > _now() - LOGIN_RATE_WINDOW)).one()
     known = recent >= CODE_RATE_LIMIT_ALL and ip is not None and s.scalar(
         select(AuthSession.id).join(User, User.id == AuthSession.user_id)
         .where(User.email == email, AuthSession.ip == ip, AuthSession.created_at < _now() - LOGIN_RATE_WINDOW).limit(1))
     if own >= CODE_RATE_LIMIT or (recent >= CODE_RATE_LIMIT_ALL and not known):
-        raise AuthError("Too many codes requested. Wait a few minutes and try again.")
+        raise AuthError("We've already sent several codes to this address. Open the newest email and use its sign-in button, "
+                        "or wait a few minutes and try again.")
 
 
-def _new_email_code(s: Session, email: str, ip: str | None) -> str:
-    """Store a fresh 6-digit code for `email` (rate-limited) and return it, to be emailed."""
+def _new_email_code(s: Session, email: str, ip: str | None) -> tuple[str, uuid.UUID]:
+    """Store a fresh 6-digit code for `email`; the code, to be emailed, and its id."""
     from app.models import EmailCode
 
-    _check_code_rate(s, email, ip)
     code = f"{secrets.randbelow(10 ** 6):06d}"
-    s.add(EmailCode(email=email, code_hash=_code_hash(email, code), ip=ip,
-                    expires_at=_now() + timedelta(minutes=get_settings().email_code_ttl_minutes)))
-    return code
+    row = EmailCode(email=email, code_hash=_code_hash(email, code), ip=ip,
+                    expires_at=_now() + timedelta(minutes=get_settings().email_code_ttl_minutes))
+    s.add(row)
+    s.flush()
+    return code, row.id
+
+
+CODE_LINK = "code."            # how the token of a code's link starts
+
+
+def _code_link(code_id: uuid.UUID, email: str) -> str:
+    """The token of the sign-in link emailed with a code. It can't be guessed, so wrong guesses at
+    the code don't touch it."""
+    mac = hmac.new(get_settings().app_secret_key.encode(), f"code-link:{code_id}:{email}".encode(), hashlib.sha256)
+    return f"{CODE_LINK}{code_id.hex}.{mac.hexdigest()}"
+
+
+def _settle_codes(s: Session, email: str) -> None:
+    """Signed in: the codes and links emailed before are used up, and count for nothing."""
+    s.execute(text("UPDATE email_codes SET used_at = now() WHERE email = :e AND used_at IS NULL"), {"e": email})
+
+
+def _email_of_code_link(s: Session, token: str) -> str | None:
+    """Whom a code's link signs in, or None when it is made up, used or too old."""
+    from app.models import EmailCode
+
+    try:
+        row = s.get(EmailCode, uuid.UUID(hex=token.removeprefix(CODE_LINK).split(".")[0]), populate_existing=True)
+    except ValueError:
+        return None
+    if row is None or row.used_at is not None or row.created_at <= _now() - LOGIN_RATE_WINDOW \
+            or not hmac.compare_digest(token.encode(), _code_link(row.id, row.email).encode()):
+        return None
+    return row.email
 
 
 def _use_email_code(s: Session, email: str, code: str, ip: str | None) -> None:
@@ -283,7 +323,7 @@ def _use_email_code(s: Session, email: str, code: str, ip: str | None) -> None:
     if row is None:
         row, guesses = live[0], f"code-guess:{email}"
         if limits.count(s, guesses, LOGIN_RATE_WINDOW) >= STRANGER_ATTEMPTS:
-            raise AuthError("Too many wrong codes. Request a new one.")
+            raise AuthError("Too many wrong codes. Use the sign-in button in the email instead.")
         if not secrets.compare_digest(row.code_hash, _code_hash(email, code)):
             limits.allow(s, guesses, STRANGER_ATTEMPTS, LOGIN_RATE_WINDOW)
             s.commit()
@@ -295,8 +335,7 @@ def _use_email_code(s: Session, email: str, code: str, ip: str | None) -> None:
         s.commit()
         left = CODE_MAX_ATTEMPTS - row.attempts
         raise AuthError("That code isn't right." + (f" {left} tries left." if left > 0 else " Request a new one."))
-    for r in live:
-        r.used_at = _now()              # (the older ones with it: none of them is needed now)
+    _settle_codes(s, email)             # (the older ones with it: none of them is needed now)
 
 
 def request_email_code(email: str, ip: str | None = None, peer: str | None = None) -> str | None:
@@ -313,9 +352,19 @@ def request_email_code(email: str, ip: str | None = None, peer: str | None = Non
             return None
         if user is None and settings.allow_self_signup:
             signup_guard.check_new_email(email)
-        signup_guard.check_code_rate_for_ip(s, ip, peer)
-        code = _new_email_code(s, email, ip)
-    emailer.send_mail(email, emails.sign_in_code(code, settings.email_code_ttl_minutes))
+    try:
+        with db.session(system_context()) as s:
+            signup_guard.check_code_rate_for_ip(s, ip, peer)
+            _check_code_rate(s, email, ip)
+            code, code_id = _new_email_code(s, email, ip)
+    except signup_guard.SignupRefused:
+        # Others on this network used up its codes. Someone with an account gets a link all the same
+        # (it has its own limits); the answer is the same for everyone, so it doesn't tell who has one.
+        request_magic_link(email, ip)
+        raise
+    link = f"{settings.dashboard_url}/auth/verify?token={quote(_code_link(code_id, email))}"
+    emailer.send_mail(email, emails.sign_in_code(code, settings.email_code_ttl_minutes, link,
+                                                 int(LOGIN_RATE_WINDOW.total_seconds() // 60)))
     if settings.env == "development" and settings.email_backend == "console":
         return code
     return None
@@ -328,24 +377,46 @@ class CodeResult:
 
 
 def verify_email_code(email: str, code: str, ip: str | None, user_agent: str | None) -> CodeResult:
-    from app.models import SignupToken
-
     email = normalize_email(email)
     with db.session(system_context()) as s:
         _use_email_code(s, email, code, ip)
-        user = s.scalars(select(User).where(User.email == email)).first()
-        if user is not None:
-            if user.disabled_at is not None:
-                raise AuthError("This account is disabled.")
-            token = _create_session(s, user.id, ip, user_agent)
-            audit.record(s, system_context(), "auth.login", target_type="user", target_id=user.id,
-                         actor_user_id=user.id, ip=ip, after={"method": "email_code"})
-            return CodeResult(session_token=token)
-        if not get_settings().allow_self_signup:
-            raise AuthError("There's no account for this email. Ask your administrator for an invitation.")
-        signup = new_token()
-        s.add(SignupToken(email=email, token_hash=hash_token(signup), expires_at=_now() + timedelta(minutes=30)))
-        return CodeResult(signup_token=signup)
+        return _owns_email(s, email, ip, user_agent, "email_code")
+
+
+def use_code_link(token: str, ip: str | None, user_agent: str | None, *, current: AuthState | None = None,
+                  asked: str | None = None, confirmed: bool = False) -> CodeResult:
+    """The sign-in link emailed with a code: as the code itself (it works once), and as careful as
+    consume_magic_link about whose account it opens."""
+    with db.session(system_context()) as s:
+        email = _email_of_code_link(s, token)
+        if email is not None:
+            limits.one_at_a_time(s, f"email-code:{email}")
+            email = _email_of_code_link(s, token)           # (opened twice at once: the second one waited)
+        if email is None:
+            raise AuthError("This sign-in link is invalid or has expired. Request a new one.")
+        if not confirmed and not _asked_by(email, asked, current):
+            raise OtherAccount(email, current.user.email if current else None)
+        _settle_codes(s, email)
+        return _owns_email(s, email, ip, user_agent, "email_code_link")
+
+
+def _owns_email(s: Session, email: str, ip: str | None, user_agent: str | None, method: str) -> CodeResult:
+    """They showed the address is theirs: signed in, or for a new one a token to finish sign-up."""
+    from app.models import SignupToken
+
+    user = s.scalars(select(User).where(User.email == email)).first()
+    if user is not None:
+        if user.disabled_at is not None:
+            raise AuthError("This account is disabled.")
+        token = _create_session(s, user.id, ip, user_agent)
+        audit.record(s, system_context(), "auth.login", target_type="user", target_id=user.id,
+                     actor_user_id=user.id, ip=ip, after={"method": method})
+        return CodeResult(session_token=token)
+    if not get_settings().allow_self_signup:
+        raise AuthError("There's no account for this email. Ask your administrator for an invitation.")
+    signup = new_token()
+    s.add(SignupToken(email=email, token_hash=hash_token(signup), expires_at=_now() + timedelta(minutes=30)))
+    return CodeResult(signup_token=signup)
 
 
 def complete_signup(signup_token: str, name: str, company: str, ip: str | None, user_agent: str | None,
@@ -696,7 +767,10 @@ def send_security_email_code(state: AuthState, ip: str | None = None) -> str | N
     settings = get_settings()
     email = normalize_email(state.user.email)
     with db.session(system_context()) as s:
-        code = _new_email_code(s, email, ip)
+        # (counted for the signed-in person alone: codes strangers ask for at the sign-in page don't)
+        if not limits.allow(s, f"security-code:{state.user.id}", CODE_RATE_LIMIT, LOGIN_RATE_WINDOW):
+            raise AuthError("Too many codes requested. Wait a few minutes and try again.")
+        code, _ = _new_email_code(s, email, ip)
     emailer.send_mail(email, emails.security_code(code, settings.email_code_ttl_minutes))
     if settings.env == "development" and settings.email_backend == "console":
         return code

@@ -21,7 +21,9 @@ export default function Verify() {
   async function signIn(confirmed: boolean) {
     setBusy(true);
     try {
-      await post("/api/auth/verify", { token, switch: confirmed });
+      const r = await post<{ status: string; signup_token?: string }>("/api/auth/verify", { token, switch: confirmed });
+      // (a new address: the sign-in page asks for a name and company, as after typing the code)
+      if (r.status === "needs_profile") return navigate("/login", { replace: true, state: { signupToken: r.signup_token } });
       await enterApp(qc, navigate);
     } catch (e) {
       if (e instanceof ApiError && e.field === "other_account") setOther(e.detail);

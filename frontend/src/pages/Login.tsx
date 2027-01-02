@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ClipboardEvent, type FormEvent, type KeyboardEvent } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
 import { post, type Me } from "../api";
 import { useMe } from "../App";
 import { enterApp, needsWorkspace, workspacePath } from "../enter";
@@ -13,11 +13,13 @@ import { Turnstile } from "../components/Turnstile";
 type Step = "email" | "code" | "profile";
 
 export default function Login() {
-  const [step, setStep] = useState<Step>("email");
+  // From a new address's emailed link (Verify): only the name and company are left to ask.
+  const fromLink = (useLocation().state as { signupToken?: string } | null)?.signupToken ?? null;
+  const [step, setStep] = useState<Step>(fromLink ? "profile" : "email");
   const [email, setEmail] = useState("");
   const [digits, setDigits] = useState<string[]>(Array(6).fill(""));
   const [devCode, setDevCode] = useState<string | null>(null);
-  const [signupToken, setSignupToken] = useState<string | null>(null);
+  const [signupToken, setSignupToken] = useState<string | null>(fromLink);
   const [humanToken, setHumanToken] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [company, setCompany] = useState("");
@@ -223,7 +225,7 @@ export default function Login() {
           {!orphan && step === "code" && (
             <form onSubmit={(e) => { e.preventDefault(); verify(digits.join("")); }}>
               <h1>Check your email</h1>
-              <p className="muted">We sent a 6-digit code to <strong style={{ color: "var(--text)" }}>{email}</strong>. It expires in 10 minutes.</p>
+              <p className="muted">We sent a 6-digit code to <strong style={{ color: "var(--text)" }}>{email}</strong>. It expires in 10 minutes. You can also use the button in that email.</p>
               <div className="code-inputs" role="group" aria-label="6-digit code">
                 {digits.map((d, i) => (
                   <input key={i} ref={(el) => (boxes.current[i] = el)} inputMode="numeric" autoComplete={i === 0 ? "one-time-code" : "off"}

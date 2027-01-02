@@ -80,7 +80,7 @@ def test_a_picture_labelled_a_logo_at_the_top_of_its_page_heads_the_site():
     assert f'<img src="__PPDF_ORIGIN__/{BASE}images/x41.png"' in head
     assert files[BASE + "images/x41.png"] == logo
     # the theme's "show the company's name" still adds the name beside it
-    assert 'class="brand-name">Sample Co<' in head
+    assert 'class="brand-name" data-meta="company">Sample Co<' in head
 
 
 def test_the_same_picture_at_the_top_of_many_pages_heads_the_site_though_no_block_holds_it():
@@ -113,7 +113,7 @@ def test_with_no_logo_of_its_own_the_header_shows_the_name_as_text():
     def no_logo(doc, images, pieces=None):
         assert site_v2.pdf_logo(doc, pieces) is None
         head = _header(site_v2.render_report_v2(doc, theme=THEME, images=images, pieces=pieces))
-        assert "<img" not in head and 'class="brand-name">Sample Co<' in head
+        assert "<img" not in head and 'class="brand-name" data-meta="company">Sample Co<' in head
 
     pic = {"images/x41.png": _png()}
     # a photo at the top of the page: content, not a logo
@@ -131,4 +131,4 @@ def test_with_no_logo_of_its_own_the_header_shows_the_name_as_text():
     # a logo that is one flat colour (a plain box): no picture to show
     flat = _doc(1, {1: [_picture(1, "logo", "images/x41.png", [279, 32, 332, 81])]})
     head = _header(site_v2.render_report_v2(flat, theme=THEME, images={"images/x41.png": _png(noise=False)}))
-    assert "<img" not in head and 'class="brand-name">Sample Co<' in head
+    assert "<img" not in head and 'class="brand-name" data-meta="company">Sample Co<' in head
