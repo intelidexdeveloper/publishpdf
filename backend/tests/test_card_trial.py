@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import os
 from datetime import datetime, timedelta
 
 import pytest
+from sqlalchemy import create_engine, text
 
 from app.config import get_settings
 from tests.test_billing import KEY_SECRET, _admin, _audits, _hook, _id, _q, rzp  # noqa: F401 - rzp is a fixture
@@ -23,6 +25,10 @@ def card_on(rzp, monkeypatch):
     for k, v in {"trial_enabled": True, "trial_days": 3, "trial_daily_pdfs": 3, "trial_pages": 10, "trial_credits": 150,
                  "plan_price_inr_starter": STARTER_INR, "trial_card_required": True, "trial_card_plan": "starter"}.items():
         monkeypatch.setattr(cfg, k, v)
+    # (a plan another test made with this price isn't this test's; the app itself can't delete them)
+    with create_engine(os.environ["DATABASE_OWNER_URL"]).begin() as c:
+        c.execute(text("SELECT set_config('app.system', 'on', true)"))
+        c.execute(text("DELETE FROM razorpay_plans"))
     return rzp
 
 

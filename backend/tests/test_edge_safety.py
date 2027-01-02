@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 
@@ -122,6 +123,29 @@ def test_a_domain_whose_old_workspace_lost_it_can_move(monkeypatch):
     assert r.status_code == 201
     _dns(monkeypatch, _dom(new).verify_token)
     assert c.post(f"/api/tenants/{new.id}/domain/check").json()["status"] == "live"
+
+
+def test_undoing_the_migration_keeps_the_proven_claim():
+    from alembic import command
+    from alembic.config import Config
+    here = os.path.dirname(__file__)
+    cfg = Config(os.path.join(here, "..", "alembic.ini"))
+    cfg.set_main_option("script_location", os.path.join(here, "..", "migrations"))
+    proven, unproven = f"{uniq('ir')}.example.com", f"{uniq('ir')}.example.com"
+    first, _, _ = _claim(proven)
+    owner, _, _ = _claim(proven)
+    older, _, _ = _claim(unproven)
+    newer, _, _ = _claim(unproven)
+    with db.session(system_context()) as s:
+        s.execute(text("UPDATE domains SET status = 'live' WHERE tenant_id = :t"), {"t": owner.id})
+    try:
+        command.downgrade(cfg, "0029")
+        with db.session(system_context()) as s:
+            rows = {r.tenant_id: (r.hostname, r.status) for r in s.execute(text("SELECT tenant_id, hostname, status FROM domains"))}
+    finally:
+        command.upgrade(cfg, "head")
+    assert rows[owner.id] == (proven, "live") and rows[older.id] == (unproven, "pending")
+    assert all(rows[t.id][1] == "removed" and ".removed-" in rows[t.id][0] for t in (first, newer))
 
 
 # ------------------------------------------------------------------ 26, 27: the public server

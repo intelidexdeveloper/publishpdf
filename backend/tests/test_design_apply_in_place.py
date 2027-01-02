@@ -182,7 +182,7 @@ def test_every_design_setting_counts_and_nothing_else_does(admin_client):
                         "typography__heading_font": "Lora", "typography__body_font": "Lora", "typography__base_size": 18,
                         "spacing": "compact", "header__style": "minimal", "header__show_company_name": False,
                         "footer__show_powered_by": not theme["footer"].get("show_powered_by"),
-                        "logo": {"key": "logos/x.png", "alt": "Acme", "sha": "abc"}}.items():
+                        "logo": {"key": "assets/logo-0123456789abcdef.png", "alt": "Acme", "sha": "abc"}}.items():
         if path.startswith("colors__") and theme["colors"][path[8:]] == value:
             continue
         seen = _check(client, t, rid, _with(theme, **{path: value}))
