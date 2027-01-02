@@ -101,11 +101,53 @@ export default function PreviewTab({ tenantId, report, version, hidePublish = fa
       iframe.current?.contentWindow?.scrollTo({ top: was.y, behavior: "instant" });
     loaded.current = version.bundle_sha256;
   };
-  // Scroll only the PDF pane (scrollIntoView would also scroll the whole window).
-  const showPdfPage = (page: number | null | undefined) => {
+  // Keeping the PDF and the web page together (PREVIEW_SYNC in backend/app/api/report_routes.py): a
+  // place on either side is a PDF page and how far down it (14.25). The side last touched leads.
+  const lead = useRef<"web" | "pdf">("web");
+  const place = useRef(1);
+  const opening = useRef<number | undefined>(undefined);
+  useEffect(() => () => clearTimeout(opening.current), []);
+  const shownAt = useQuery({ queryKey: ["preview-pages", version.id, version.bundle_sha256], enabled: sideBySide && !!version.bundle_sha256,
+    queryFn: () => api<{ home: string | null; pages: Record<string, string> }>(`${base}/preview-pages`), staleTime: Infinity });
+  const pdfImg = (n: number) => pdfPane.current?.querySelector<HTMLElement>(`[data-page="${n}"]`) ?? null;
+  const showPdfAt = (at: number) => {
+    const pane = pdfPane.current, el = pdfImg(Math.floor(at));
+    // (only the pane: scrollIntoView would also scroll the whole window)
+    if (pane && el) pane.scrollTo({ top: el.offsetTop - 8 + (at % 1) * el.offsetHeight, behavior: "instant" });
+  };
+  const pdfAt = (): number | null => {
     const pane = pdfPane.current;
-    const el = page ? pane?.querySelector<HTMLElement>(`[data-page="${page}"]`) : null;
-    if (pane && el) pane.scrollTo({ top: el.offsetTop - 8, behavior: "smooth" });
+    if (!pane) return null;
+    const last = version.pages[version.pages.length - 1]?.page;
+    if (last && pane.scrollTop > 2 && pane.scrollTop >= pane.scrollHeight - pane.clientHeight - 2) return last + 0.999;
+    let at: number | null = null;
+    for (const p of version.pages) {
+      const el = pdfImg(p.page);
+      if (!el || (at !== null && el.offsetTop - 8 > pane.scrollTop)) break;
+      at = p.page + Math.max(0, Math.min(0.999, (pane.scrollTop - el.offsetTop + 8) / (el.offsetHeight || 1)));
+    }
+    return at;
+  };
+  const tidy = (f: string) => f.replace(/\/?(index\.html)?$/, "");
+  const showWebAt = (at: number) => {
+    const w = iframe.current?.contentWindow;
+    const file = shownAt.data?.pages[String(Math.floor(at))];
+    clearTimeout(opening.current);
+    if (!w) return;
+    const now = frameAt()?.path.slice(`${base}/preview/`.length) || shownAt.data?.home || "";
+    if (!file || tidy(file) === tidy(now)) w.postMessage({ ppdf: "goto", page: at }, location.origin);
+    // That PDF page is on another web page (a chapter): opened once the PDF stays there a moment.
+    // When it has loaded it says so, and is sent to the place (onMsg, "load").
+    else opening.current = window.setTimeout(() => w.location.replace(`${base}/preview/${file}`), 200);
+  };
+  const leadPdf = () => { lead.current = "pdf"; };
+  const onPdfScroll = () => {
+    if (lead.current !== "pdf") return;
+    const at = pdfAt();
+    if (at === null) return;
+    place.current = at;
+    onPage(Math.floor(at));
+    if (followPdf.current) showWebAt(at);
   };
 
   useEffect(() => {
@@ -116,18 +158,21 @@ export default function PreviewTab({ tenantId, report, version, hidePublish = fa
         if (editable) setFigId(String(ev.data.id));
         return;
       }
-      if (ev.data.ppdf === "section") {
-        setSection(ev.data.id);
-        const sec = version.sections.find((s) => s.id === ev.data.id);
-        if (followPdf.current) showPdfPage(sec?.page);
-      } else if (ev.data.ppdf === "page") {
-        onPage(ev.data.page);
-        if (followPdf.current) showPdfPage(ev.data.page);
-      }
+      if (ev.data.ppdf === "lead") { lead.current = "web"; clearTimeout(opening.current); return; }
+      if (ev.data.ppdf !== "at") return;
+      const { page, section: id, load } = ev.data as { page: number | null; section: string | null; load: boolean };
+      if (load && lead.current === "pdf" && followPdf.current) { showWebAt(place.current); return; }
+      const sec = version.sections.find((s) => s.id === id);
+      const at = page ?? sec?.page ?? null;            // (a page built without page marks: its sections)
+      if (sec) setSection(sec.id);
+      else if (at !== null) onPage(Math.floor(at));
+      if (at === null) return;
+      place.current = at;
+      if (followPdf.current) showPdfAt(at);
     }
     addEventListener("message", onMsg);
     return () => removeEventListener("message", onMsg);
-  }, [version.sections, editable]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [version.sections, editable, shownAt.data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Comments stay keyed by section: a page's comments go to the last section starting on or before it.
   const onPage = (n: number) => {
@@ -150,7 +195,11 @@ export default function PreviewTab({ tenantId, report, version, hidePublish = fa
           <button className={width === "mobile" ? "active" : ""} onClick={() => setWidth("mobile")}>Mobile</button>
         </div>
         <label className="check"><input type="checkbox" checked={sideBySide} onChange={(e) => setSideBySide(e.target.checked)} /> Side by side with the PDF</label>
-        {sideBySide && <label className="check"><input type="checkbox" defaultChecked onChange={(e) => (followPdf.current = e.target.checked)} /> Sync scrolling</label>}
+        {sideBySide && <label className="check"><input type="checkbox" defaultChecked onChange={(e) => {
+          followPdf.current = e.target.checked;
+          if (!e.target.checked) return;                 // (turned on: the other side comes to where the reader is)
+          if (lead.current === "pdf") onPdfScroll(); else showPdfAt(place.current);
+        }} /> Sync scrolling</label>}
         <a href={previewUrl} target="_blank" rel="noreferrer">Open preview in a new tab</a>
         <span className="muted small">This is exactly the page that will publish (the preview adds only scroll syncing and clickable figures).</span>
       </div>
@@ -171,7 +220,8 @@ export default function PreviewTab({ tenantId, report, version, hidePublish = fa
       <div className="preview-layout">
         <div className={`preview-panes ${sideBySide ? "two" : ""}`}>
           {sideBySide && (
-            <div className="pdf-pane" ref={pdfPane} aria-label="Original PDF">
+            <div className="pdf-pane" ref={pdfPane} role="region" aria-label="Original PDF" tabIndex={0} onScroll={onPdfScroll}
+                 onWheel={leadPdf} onTouchStart={leadPdf} onPointerDown={leadPdf} onKeyDown={leadPdf}>
               {version.pages.map((p) => (
                 <img key={p.page} data-page={p.page} loading="lazy" src={`${base}/pages/${p.page}.png?zoom=1.25`} alt={`PDF page ${p.page}`}
                      width={Math.round(p.width * 1.25)} style={{ aspectRatio: `${p.width} / ${p.height}` }} />

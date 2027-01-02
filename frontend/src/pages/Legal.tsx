@@ -31,10 +31,10 @@ function Terms() {
     </Section>
     <Section id="plans" title="3. Free trial, plans and payment">
       <ul>
-        <li><strong>Free trial.</strong> A new workspace may use {B.brand} free for {TRIAL.days} days, within the trial's limits. Starting the trial needs a card; nothing is charged during the trial.</li>
+        <li><strong>Free trial.</strong> A new workspace may use {B.brand} free for {TRIAL.days} days, within the trial's limits. Where starting the trial asks for a card, nothing is charged during the trial; when it ends, the Starter plan begins and is charged monthly to that card unless you cancel first.</li>
         <li><strong>Prices.</strong> Prices are shown on the <Link to="/pricing">pricing page</Link> in US dollars and, beneath each, in Indian rupees. Payments are currently taken in Indian rupees only, at the rupee price shown. The price shown is the price charged: nothing is added at checkout. Taxes in other countries are the customer's to account for.</li>
         <li><strong>Payment.</strong> Payments are taken by our payment partner, Razorpay, by card, UPI, net banking or another method Razorpay offers. We never see or store your full card number.</li>
-        <li><strong>Billing periods.</strong> A monthly plan is paid one month at a time; a yearly plan is paid once a year at the price of {YEAR_BILLED_MONTHS} months. Nothing is charged automatically: to continue after a period ends you pay for the next one.</li>
+        <li><strong>Billing periods.</strong> A monthly plan is paid one month at a time; a yearly plan is paid once a year at the price of {YEAR_BILLED_MONTHS} months. A period you pay for yourself does not renew: to continue after it ends you pay for the next one. The one exception is the Starter plan that follows a free trial started with a saved card: it is charged monthly to that card until you cancel.</li>
         <li><strong>Allowance.</strong> Each plan includes a number of PDF pages and AI credits a month. Each PDF you upload uses the pages it has, and the AI work on it uses AI credits. What you don't use in a month does not carry over. Pages and AI credits bought as a top-up do not expire and are used after the month's own.</li>
         <li><strong>Price changes.</strong> We may change prices for future periods. A period you have already paid for keeps its price.</li>
         <li>Cancellation and refunds are covered by our {to("refunds")}.</li>
@@ -145,12 +145,12 @@ function Refunds() {
   return (<>
     <p>This policy explains how to cancel a {B.brand} plan and when we refund a payment. It applies to all payments made to {B.legalName} through {B.website}.</p>
     <Section id="trial" title="1. Free trial">
-      <p>The {TRIAL.days}-day free trial costs nothing. Starting it saves a card: when the trial ends, the Starter plan begins and is charged monthly to that card unless you cancel before the trial ends. Cancel during the trial (from the banner in your workspace) and nothing is charged. Razorpay may place a small check on the card when you add it, which is refunded.</p>
+      <p>The {TRIAL.days}-day free trial costs nothing. Starting it saves a card: when the trial ends, the Starter plan begins and is charged monthly to that card unless you cancel before the trial ends. Cancel during the trial (from the banner in your workspace) and nothing is charged. Razorpay may place a small check on the card when you add it, which is refunded. If the trial doesn't ask you for a card, none is needed and nothing is charged when it ends.</p>
     </Section>
     <Section id="cancel" title="2. Cancelling a plan">
       <ul>
         <li>A workspace admin can cancel at any time from the dashboard's Billing page, or by writing to <Mail />.</li>
-        <li>Plans are paid one period at a time and never renew automatically, so cancelling means no further payment is taken.</li>
+        <li>A plan that began with the card saved for the free trial is charged to that card every month until you cancel. Any other plan is paid one period at a time and does not renew by itself. Either way, after you cancel no further payment is taken.</li>
         <li>The plan keeps working until the end of the month or year already paid for. Pages you published stay online after that.</li>
         <li>Paying for another period before the current one ends withdraws the cancellation.</li>
       </ul>
@@ -163,7 +163,7 @@ function Refunds() {
         <li>it is your workspace's first payment for a plan and the workspace has used no more than 10% of that plan's pages for the period; or</li>
         <li>it is for a top-up whose pages have not been used at all.</li>
       </ul>
-      <p>We also refund in full if we end your plan early for reasons that are not your fault, and in any other case where the law requires it.</p>
+      <p>A payment refunded in full ends the period it paid for. We also refund in full if we end your plan early for reasons that are not your fault, and in any other case where the law requires it.</p>
     </Section>
     <Section id="not-eligible" title="4. When we don't refund">
       <ul>

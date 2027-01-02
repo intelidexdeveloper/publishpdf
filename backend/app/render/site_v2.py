@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import contextvars
 import copy
-import csv
 import hashlib
 import io
 import json
@@ -33,6 +32,7 @@ import re
 
 from markupsafe import Markup
 
+from app import csv_safe
 from app.render import charts_svg, cutouts
 from app.render import crawl_v2
 from app.render import site
@@ -2202,7 +2202,7 @@ def block_csv(b: dict, figures: dict) -> str:
     """A chart's points (label, series, value as printed, where it was read, page) or a table's
     rows (all its page groups, under the first group's header) as CSV."""
     buf = io.StringIO()
-    w = csv.writer(buf)
+    w = csv_safe.Writer(buf)
     if b["type"] == "chart":
         m = charts_svg.model(b, figures)
         w.writerow(["label", "series", "value", "read_from", "page"])
@@ -2406,7 +2406,7 @@ def figures_v2(doc: dict, base: str) -> tuple[str, str]:
                              "the official source.",
                      "figures": rows}, ensure_ascii=False, indent=1)
     buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=records.EXPORT_FIELDS)
+    w = csv_safe.DictWriter(buf, fieldnames=records.EXPORT_FIELDS)
     w.writeheader()
     for r in rows:
         w.writerow({**r, "bbox": " ".join(str(x) for x in r["bbox"] or [])})

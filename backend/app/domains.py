@@ -253,6 +253,8 @@ FAILURES = {
     "dns_timeout": "We couldn't reach your domain's DNS servers. We'll keep trying.",
     "cert_failed": "The SSL certificate couldn't be issued or has stopped working: {detail}",
     "cert_expiring": "The SSL certificate expires soon and hasn't renewed.",
+    "taken": "{h} is connected to another PublishPDF workspace, which has verified it. If it is yours, ask that "
+             "workspace to disconnect it, or contact support.",
     "edge_unreachable": "We couldn't check the SSL certificate just now. The site stays up and we'll check again.",
 }
 

@@ -32,13 +32,15 @@ def sign_in_link(link: str, minutes: int) -> Mail:
     ))
 
 
-def sign_in_code(code: str, minutes: int) -> Mail:
+def sign_in_code(code: str, minutes: int, link: str | None = None, link_minutes: int = 15) -> Mail:
     return compose(Email(
         subject=f"{code} is your PublishPDF code",
         heading="Your sign-in code",
         preheader=f"Enter it on the sign-in page. It expires in {minutes} minutes.",
         code=code,
-        paragraphs=[f"Enter this code on the sign-in page. It expires in {minutes} minutes."],
+        paragraphs=[f"Enter this code on the sign-in page. It expires in {minutes} minutes."]
+        + ([f"Or use the button: it works once, for {link_minutes} minutes."] if link else []),
+        button=("Sign in", link) if link else None,
         note=_IGNORE,
         why="You're getting this email because someone asked to sign in to PublishPDF with this address.",
     ))

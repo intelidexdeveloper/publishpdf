@@ -7,7 +7,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.config import get_settings
 from app import audit, cloudflare, db, domains, emailer, jobs
@@ -28,6 +28,17 @@ class DomainUnavailable(ValueError):
     """The domain was removed before its queued or manual check could run."""
 
 
+# The states in which a workspace has shown a hostname is its own.
+OWNED = ("verified", "ssl_issuing", "live")
+
+
+def owned_elsewhere(hostname: str, tenant_id: uuid.UUID) -> bool:
+    """Another workspace has this hostname verified. (Having only entered it keeps nobody out.)"""
+    with db.session(system_context()) as s:
+        return s.scalar(select(Domain.id).where(Domain.hostname == hostname, Domain.tenant_id != tenant_id,
+                                                Domain.status.in_(OWNED)).limit(1)) is not None
+
+
 def run_check(ctx: Context, domain_id: uuid.UUID, *, actor: uuid.UUID | None = None) -> Domain:
     now = datetime.now(timezone.utc)
     with db.session(ctx) as s:
@@ -37,10 +48,17 @@ def run_check(ctx: Context, domain_id: uuid.UUID, *, actor: uuid.UUID | None = N
         hostname, token, before, checked = d.hostname, d.verify_token, d.status, d.last_checked_at
     view = RESOLVER(hostname)
     res = domains.evaluate(hostname, token, before, view, TLS_PROBE, now=now)
+    taken = domains.CheckResult("failed", "taken", domains.FAILURES["taken"].format(h=hostname))
+    if res.status in OWNED and before not in OWNED and owned_elsewhere(hostname, ctx.require_tenant()):
+        res = taken
     # Its records are right: Cloudflare, when it's in front, needs to know the name to serve it.
     if cloudflare.enabled() and (res.status != "failed" or res.failure_code == "cert_failed"):
         cloudflare.ensure(hostname)
     with db.session(ctx) as s:
+        # One check of a hostname at a time stores its answer: two workspaces never both get it.
+        s.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"domain:{hostname}"})
+        if res.status in OWNED and before not in OWNED and owned_elsewhere(hostname, ctx.require_tenant()):
+            res = taken
         d = s.scalar(select(Domain).where(Domain.id == domain_id).with_for_update())
         if d is None:
             raise DomainUnavailable("domain not found")

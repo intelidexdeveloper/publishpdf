@@ -279,7 +279,8 @@ class Domain(Base):
     __tablename__ = "domains"
     id: Mapped[uuid.UUID] = _uuid_pk()
     tenant_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("tenants.id"))
-    hostname: Mapped[str] = mapped_column(Text, unique=True)
+    # Several workspaces may enter one; only one may have it verified (migration 0030).
+    hostname: Mapped[str] = mapped_column(Text)
     verify_token: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(Text, server_default="pending")
     failure_code: Mapped[str | None] = mapped_column(Text)

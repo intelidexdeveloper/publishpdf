@@ -174,6 +174,18 @@ def sign_in(client: TestClient, user: User) -> None:
 _SECRETS: dict[str, str] = {}
 
 
+def fresh_code(email: str, secret: str | None = None) -> str:
+    """The app's code now, as if its last one was used long ago (each works once, and tests don't
+    wait 30 seconds for the next)."""
+    from app.security import auth
+    with db.session(system_context()) as s:
+        user = s.query(User).filter_by(email=email).one()
+        t = auth._load_totp(user)
+        t.last = 0
+        auth._store_totp(user, t)
+    return pyotp.TOTP(secret or _SECRETS[email]).now()
+
+
 def complete_mfa(client: TestClient, me: dict) -> None:
     email = me["user"]["email"]
     if not me["mfa"]["enrolled"]:
@@ -181,7 +193,7 @@ def complete_mfa(client: TestClient, me: dict) -> None:
         _SECRETS[email] = parse_qs(urlparse(uri).query)["secret"][0]
         r = client.post("/api/auth/mfa/confirm", json={"code": pyotp.TOTP(_SECRETS[email]).now()})
     else:
-        r = client.post("/api/auth/mfa/verify", json={"code": pyotp.TOTP(_SECRETS[email]).now()})
+        r = client.post("/api/auth/mfa/verify", json={"code": fresh_code(email)})
     assert r.status_code == 200, r.text
 
 

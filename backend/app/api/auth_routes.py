@@ -1,18 +1,19 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 from typing import Literal
 
 from pydantic import BaseModel, EmailStr
 from sqlalchemy import select
 
 from app import db
-from app.api.deps import auth_state, client_ip, full_auth, partial_auth
+from app.api.deps import auth_state, client_ip, full_auth, partial_auth, peer_ip
 from app.config import get_settings
 from app.models import Membership, Tenant
 from app.security import auth
 from app.security.signup_guard import SignupRefused
-from app.security.auth import AuthError, AuthState, resolve_session
+from app.security.auth import AuthError, AuthState, OtherAccount, resolve_session
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -23,6 +24,8 @@ class LoginIn(BaseModel):
 
 class TokenIn(BaseModel):
     token: str
+    # the person has seen which account this link opens, and wants it
+    switch: bool = False
 
 
 class CodeIn(BaseModel):
@@ -35,8 +38,22 @@ def _set_session_cookie(response: Response, token: str) -> None:
                         samesite="lax", max_age=s.session_ttl_hours * 3600, path="/")
 
 
+ASKED_COOKIE = "ppdf_link_asked"
+
+
+def _other_account(e: OtherAccount) -> JSONResponse:
+    return JSONResponse({"detail": str(e), "field": "other_account"}, status_code=409)
+
+
+def _asked(response: Response, email: str) -> None:
+    """This browser asked for the link sent to `email` (whether or not it has an account: the answer never says)."""
+    response.set_cookie(ASKED_COOKIE, auth.asked_here(email), httponly=True, secure=get_settings().cookie_secure,
+                        samesite="lax", max_age=max(get_settings().magic_link_ttl_minutes, 15) * 60, path="/api/auth")
+
+
 @router.post("/login", status_code=202)
-def login(body: LoginIn, request: Request) -> dict[str, str | None]:
+def login(body: LoginIn, request: Request, response: Response) -> dict[str, str | None]:
+    _asked(response, body.email)
     dev_link = auth.request_magic_link(body.email, client_ip(request))
     out: dict[str, str | None] = {"message": "If that email has an account, a sign-in link is on its way."}
     if dev_link:
@@ -61,9 +78,10 @@ class SignupIn(BaseModel):
 
 
 @router.post("/code", status_code=202)
-def request_code(body: CodeRequestIn, request: Request) -> dict:
+def request_code(body: CodeRequestIn, request: Request, response: Response) -> dict:
+    _asked(response, body.email)            # (the email's link then signs in here without asking)
     try:
-        dev_code = auth.request_email_code(body.email, client_ip(request))
+        dev_code = auth.request_email_code(body.email, client_ip(request), peer_ip(request))
     except SignupRefused as e:
         raise HTTPException(429 if "Too many" in str(e) else 400, str(e)) from e
     except AuthError as e:
@@ -102,7 +120,7 @@ def demo_login(request: Request, response: Response) -> dict:
 def signup(body: SignupIn, request: Request, response: Response) -> dict:
     try:
         token = auth.complete_signup(body.signup_token, body.name, body.company, client_ip(request),
-                                     request.headers.get("user-agent"), body.human_token)
+                                     request.headers.get("user-agent"), body.human_token, peer_ip(request))
     except SignupRefused as e:
         raise HTTPException(429 if "Too many" in str(e) else 400, str(e)) from e
     except AuthError as e:
@@ -120,7 +138,9 @@ class WorkspaceIn(BaseModel):
 def create_workspace(body: WorkspaceIn, request: Request, state: AuthState = Depends(full_auth)) -> dict:
     """A signed-in person with no workspace makes their own (they become its admin)."""
     try:
-        auth.create_own_workspace(state, body.company, body.name, client_ip(request))
+        auth.create_own_workspace(state, body.company, body.name, client_ip(request), peer_ip(request))
+    except SignupRefused as e:
+        raise HTTPException(429, str(e)) from e
     except AuthError as e:
         raise HTTPException(400, str(e)) from e
     fresh = resolve_session(request.cookies.get(get_settings().session_cookie_name))
@@ -128,9 +148,18 @@ def create_workspace(body: WorkspaceIn, request: Request, state: AuthState = Dep
 
 
 @router.post("/verify")
-def verify(body: TokenIn, request: Request, response: Response) -> dict[str, str]:
+def verify(body: TokenIn, request: Request, response: Response, current: AuthState | None = Depends(auth_state)):
+    by = {"current": current, "asked": request.cookies.get(ASKED_COOKIE), "confirmed": body.switch}
     try:
-        token = auth.consume_magic_link(body.token, client_ip(request), request.headers.get("user-agent"))
+        if body.token.startswith(auth.CODE_LINK):
+            r = auth.use_code_link(body.token, client_ip(request), request.headers.get("user-agent"), **by)
+            if r.session_token is None:
+                return {"status": "needs_profile", "signup_token": r.signup_token}
+            token = r.session_token
+        else:
+            token = auth.consume_magic_link(body.token, client_ip(request), request.headers.get("user-agent"), **by)
+    except OtherAccount as e:
+        return _other_account(e)
     except AuthError as e:
         raise HTTPException(400, str(e)) from e
     _set_session_cookie(response, token)
@@ -241,9 +270,12 @@ def invite_preview(token: str) -> dict[str, str]:
 
 
 @router.post("/invites/accept")
-def invite_accept(body: TokenIn, request: Request, response: Response) -> dict[str, str]:
+def invite_accept(body: TokenIn, request: Request, response: Response, current: AuthState | None = Depends(auth_state)):
     try:
-        token = auth.accept_invite(body.token, client_ip(request), request.headers.get("user-agent"))
+        token = auth.accept_invite(body.token, client_ip(request), request.headers.get("user-agent"), current=current,
+                                   confirmed=body.switch)
+    except OtherAccount as e:
+        return _other_account(e)
     except AuthError as e:
         raise HTTPException(400, str(e)) from e
     _set_session_cookie(response, token)

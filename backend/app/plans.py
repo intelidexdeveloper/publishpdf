@@ -101,7 +101,9 @@ def locked_message(feature: str) -> str:
 def tenant_has(s, tenant_id, feature: str) -> bool:
     """`s`: a session that can read the workspace's tenants row."""
     from sqlalchemy import text
-    return has(s.execute(text("SELECT plan FROM tenants WHERE id = :t"), {"t": tenant_id}).scalar(), feature)
+    return has(s.execute(text(f"SELECT {PLAN_NOW} FROM tenants t WHERE t.id = :t"), {"t": tenant_id}).scalar(), feature)
+
+
 # The Free plan while the free trial is on (app.trial): its credits are for the whole trial.
 _TRIAL_FEATURES = ["{days} days, {daily} PDFs a day",
                    "The first {pages} pages of each PDF converted; later pages shown blurred",
@@ -113,7 +115,7 @@ def _plan(key: str) -> dict[str, Any] | None:
     plan = BY_KEY.get(key)
     if plan is None or key != DEFAULT_PLAN:
         return plan
-    from app import trial
+    from app import card_trial, trial
     if not trial.enabled():
         return plan
     from app.config import get_settings
@@ -121,7 +123,7 @@ def _plan(key: str) -> dict[str, Any] | None:
     words = {"days": cfg.trial_days, "daily": cfg.trial_daily_pdfs, "pages": cfg.trial_pages,
              "credits": cfg.trial_credits}
     return {**plan, "name": "Free trial", "credits": cfg.trial_credits, "trial": True,
-            "blurb": f"Try PublishPDF on your own PDFs for {cfg.trial_days} days. No card needed.",
+            "blurb": f"Try PublishPDF on your own PDFs for {cfg.trial_days} days." + ("" if card_trial.required() else " No card needed."),
             "features": [f.format(**words) for f in _TRIAL_FEATURES]}
 # The plans bought through Razorpay, and the setting that holds each one's monthly price.
 _PRICE_SETTING = {"starter": "plan_price_inr_starter", "pro": "plan_price_inr_pro"}
@@ -193,8 +195,9 @@ def state(ctx) -> dict[str, Any]:
                                 FROM tenants WHERE id = :t"""), {"t": ctx.require_tenant()}).one()
         views = traffic.state(s, ctx.require_tenant(), effective(row.plan, trial_state is not None),
                               trial_start=row.trial_started_at if trial_state else None)
-        from app import payments
+        from app import card_trial, payments
         ready = payments.ready()
+        renews_itself = card_trial.renews(s, ctx.require_tenant())
         quotes = {p["key"]: payments.plan_quote(s, ctx.require_tenant(), p["key"]) if ready else None for p in PLANS}
     cfg = get_settings()
     build = build_modes.layout_credits(REFERENCE_PAGES)
@@ -216,6 +219,8 @@ def state(ctx) -> dict[str, Any]:
             "requested_at": row.plan_requested_at.isoformat() if row.plan_requested_at else None,
             "paid_through": row.plan_paid_through.isoformat() if row.plan_paid_through else None,
             "cancelled_at": row.plan_cancelled_at.isoformat() if row.plan_cancelled_at else None,
+            # A card saved for the trial is charged each month until the plan is cancelled; nothing else renews itself.
+            "renews_itself": renews_itself,
             "month_start": month_start.isoformat(), "renews_on": renews.isoformat(),
             # The two allowances: AI credits, and PDF pages (app.page_meter).
             "allowance": a, "pages": pages,
@@ -243,33 +248,47 @@ def state(ctx) -> dict[str, Any]:
                        if p["credits"] and build and p["price_inr_month"] is not None else None} for p in table]}
 
 
-def lapse_if_due(tenant_id) -> None:
-    """A paid month that has ended moves the workspace on: to the plan booked for after it (a
-    cheaper plan paid for in advance, app.payments), else back to the default plan and its
-    allowance. Runs in the system context (members can't write their tenants row), for one
-    workspace only; does nothing when no paid month has ended."""
-    from sqlalchemy import text
+# The plan a workspace is on this moment, from its tenants row `t`: a paid month that is over counts
+# as over even before lapse() has written it down.
+PLAN_NOW = ("(CASE WHEN t.plan_paid_through > now() OR t.plan_paid_through IS NULL THEN t.plan "
+            f"WHEN t.plan_next_paid_through > now() THEN t.plan_next ELSE '{DEFAULT_PLAN}' END)")
 
-    from app import audit, db
+
+def lapse_if_due(tenant_id) -> None:
+    """lapse(), in its own transaction. In the system context (members can't write their tenants row)."""
+    from app import db
     from app.tenancy import system_context
     with db.session(system_context()) as s:
-        # Locked, so only one call ends the month (and audits it).
-        old = s.execute(text("""SELECT plan, plan_paid_through, plan_next, plan_next_paid_through FROM tenants
-                                WHERE id = :t AND plan_paid_through <= now() FOR UPDATE"""), {"t": tenant_id}).first()
-        if old is None:
-            return
-        booked = old.plan_next in BY_KEY and old.plan_next_paid_through is not None
-        if booked:
-            new_plan, lim, until = old.plan_next, allowance_for(old.plan_next), old.plan_next_paid_through
-        else:
-            new_plan, lim, until = DEFAULT_PLAN, allowance_for(DEFAULT_PLAN), None
-        s.execute(text("""UPDATE tenants SET plan = :p, ai_monthly_credit_limit = :lim, plan_paid_through = :until,
-                                             plan_cancelled_at = NULL, plan_next = NULL, plan_next_paid_through = NULL
-                          WHERE id = :t"""), {"p": new_plan, "lim": lim, "until": until, "t": tenant_id})
-        audit.record(s, system_context(), "tenant.plan_switched" if booked else "tenant.plan_lapsed", tenant_id=tenant_id,
-                     target_type="tenant", target_id=tenant_id,
-                     before={"plan": old.plan, "paid_through": old.plan_paid_through.isoformat()},
-                     after={"plan": new_plan, "monthly_credits": lim, **({"paid_through": until.isoformat()} if until else {})})
+        lapse(s, tenant_id)
+
+
+def lapse(s, tenant_id) -> None:
+    """A paid month that has ended moves the workspace on: to the plan booked for after it (a
+    cheaper plan paid for in advance, app.payments), else back to the default plan and its
+    allowance. For one workspace only; does nothing when no paid month has ended. app.payments
+    runs it for every workspace each minute."""
+    from sqlalchemy import text
+
+    from app import audit
+    from app.tenancy import system_context
+    # Locked, so only one call ends the month (and audits it).
+    old = s.execute(text("""SELECT plan, plan_paid_through, plan_next, plan_next_paid_through,
+                                   plan_next_paid_through > now() AS next_runs FROM tenants
+                            WHERE id = :t AND plan_paid_through <= now() FOR UPDATE"""), {"t": tenant_id}).first()
+    if old is None:
+        return
+    booked = old.plan_next in BY_KEY and bool(old.next_runs)
+    if booked:
+        new_plan, lim, until = old.plan_next, allowance_for(old.plan_next), old.plan_next_paid_through
+    else:
+        new_plan, lim, until = DEFAULT_PLAN, allowance_for(DEFAULT_PLAN), None
+    s.execute(text("""UPDATE tenants SET plan = :p, ai_monthly_credit_limit = :lim, plan_paid_through = :until,
+                                         plan_cancelled_at = NULL, plan_next = NULL, plan_next_paid_through = NULL
+                      WHERE id = :t"""), {"p": new_plan, "lim": lim, "until": until, "t": tenant_id})
+    audit.record(s, system_context(), "tenant.plan_switched" if booked else "tenant.plan_lapsed", tenant_id=tenant_id,
+                 target_type="tenant", target_id=tenant_id,
+                 before={"plan": old.plan, "paid_through": old.plan_paid_through.isoformat()},
+                 after={"plan": new_plan, "monthly_credits": lim, **({"paid_through": until.isoformat()} if until else {})})
 
 
 def request_upgrade(ctx, key: str) -> None:
@@ -300,6 +319,8 @@ def assign(s, ctx, tenant, key: str, custom_credits: int | None = None) -> dict[
     if key not in BY_KEY:
         raise ValueError("Unknown plan.")
     limit = allowance_for(key, custom_credits)
+    from app import payments
+    payments.close_periods(tenant.id)
     before = s.execute(text("SELECT plan, ai_monthly_credit_limit AS lim FROM tenants WHERE id = :t"), {"t": tenant.id}).one()
     s.execute(text("""UPDATE tenants SET plan = :p, ai_monthly_credit_limit = :lim, plan_paid_through = NULL,
                       plan_cancelled_at = NULL, plan_requested = NULL, plan_requested_at = NULL,

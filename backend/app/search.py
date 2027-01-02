@@ -26,6 +26,7 @@ from sqlalchemy import text
 
 from app import db, jobs, storage
 from app.config import get_settings
+from app.plans import PLAN_NOW
 from app.tenancy import Context, system_context
 
 log = logging.getLogger(__name__)
@@ -47,13 +48,11 @@ def searchable_on_platform(s, tenant_id) -> bool:
     """A workspace's site may be indexed at the platform address: an active workspace on a paid
     plan (a paid month not yet ended, or a plan a platform admin assigned), not the demo one."""
     row = s.execute(text(
-        "SELECT t.status, t.plan, t.plan_paid_through, "
+        f"SELECT t.status, {PLAN_NOW} AS plan, "
         "EXISTS (SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id "
         "        WHERE m.tenant_id = t.id AND lower(u.email) = :demo) AS demo "
         "FROM tenants t WHERE t.id = :t"), {"t": tenant_id, "demo": _demo_email()}).first()
-    if row is None or row.status != "active" or row.demo or row.plan not in PAID_PLANS:
-        return False
-    return row.plan_paid_through is None or row.plan_paid_through > datetime.now(timezone.utc)
+    return row is not None and row.status == "active" and not row.demo and row.plan in PAID_PLANS
 
 
 def public_origin(s, tenant_id, slug: str) -> tuple[str, bool]:

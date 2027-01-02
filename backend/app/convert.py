@@ -32,6 +32,7 @@ TIMEOUT = 120                     # seconds for LibreOffice to convert one file
 
 IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp")
 IMAGE_DPI = 150                   # a picture's pixels per inch on its PDF page (its printed size)
+IMAGE_MAX_PIXELS = 50_000_000
 IMAGE_MAX_SIDE = 4000             # a larger photo is scaled down to this many pixels on its long side
 
 NOT_WORD = "That isn't a PDF, a Word file or an image. Upload a PDF, a Word document (.docx), or a PNG, JPEG or WebP image."
@@ -78,6 +79,13 @@ def image_to_pdf(data: bytes) -> bytes:
     import pymupdf
     try:
         with Image.open(io.BytesIO(data)) as im:
+            # (a JPEG can be read smaller to begin with; a small file can hold an enormous picture,
+            # which takes 4 bytes of memory a pixel)
+            shrink = max(1.0, max(im.size) / IMAGE_MAX_SIDE)
+            im.draft(None, (int(im.width / shrink), int(im.height / shrink)))
+            if im.width * im.height > IMAGE_MAX_PIXELS:
+                raise ConvertError(f"This picture is {im.width} × {im.height} pixels, which is too large. "
+                                   "Save a smaller copy and upload that.")
             im.load()
             im = ImageOps.exif_transpose(im)
             if im.mode not in ("RGB", "L"):
@@ -93,6 +101,8 @@ def image_to_pdf(data: bytes) -> bytes:
             # (a photo stays a JPEG; a drawing or screenshot stays sharp as PNG)
             fmt = "JPEG" if (data[:3] == b"\xff\xd8\xff") else "PNG"
             im.save(out, fmt, **({"quality": 92} if fmt == "JPEG" else {"optimize": True}))
+    except ConvertError:
+        raise
     except Exception as e:  # noqa: BLE001 - not a picture Pillow can open
         raise ConvertError(NOT_IMAGE) from e
     doc = pymupdf.open()

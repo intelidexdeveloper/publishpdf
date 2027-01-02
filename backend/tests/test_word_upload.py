@@ -131,6 +131,7 @@ def test_the_upload_form_takes_a_picture(admin_client):
 
 # ------------------------------------------------------------------ the page's title, changed before publishing
 
+@pytest.mark.usefixtures("old_reader")          # (the sample report is built without an AI key)
 def test_a_draft_s_title_can_be_changed_and_its_address_follows(admin_client):
     from app import db
     from app.models import ReportVersion

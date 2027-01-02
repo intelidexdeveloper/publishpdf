@@ -128,6 +128,47 @@ def test_one_bad_view_or_a_database_that_is_away_loses_no_others(batched, monkey
     assert view_log.flush() == 1 and _count(t) == 3
 
 
+@pytest.mark.parametrize("address", ["/%00", "/%2500"])
+def test_an_address_with_a_nul_in_it_does_not_stop_the_page_views(batched, address):
+    """PostgreSQL can't store a NUL character. One such address, opened by anyone, used to send the
+    whole batch back to wait, again and again: no workspace's views were written until a restart."""
+    t, other = make_tenant(), make_tenant()
+    pub = TestClient(public.app)
+    assert pub.get(address, headers={"host": f"{t.slug}.preview.platform.example.com"}).status_code == 404
+    view_log.add(**_view(other))
+    assert view_log.flush() == 2 and not view_log._WAITING
+    assert _count(other) == 1
+    with db.session(system_context()) as s:
+        assert s.scalars(select(EdgeHit.path).where(EdgeHit.tenant_id == t.id)).all() == ["/\ufffd"]
+
+
+def test_a_view_the_database_refuses_is_dropped_alone(batched):
+    t = make_tenant()
+    view_log.add(**_view(t))
+    view_log.add(**_view(t, status=10**12))                   # (no integer column holds it)
+    view_log.add(**_view(t))
+    assert view_log.flush() == 2 and not view_log._WAITING and _count(t) == 2
+
+
+def test_a_database_lost_while_views_are_written_one_by_one_keeps_the_rest(batched, monkeypatch):
+    t = make_tenant()
+    view_log.add(**_view(t, status=10**12))
+    view_log.add(**_view(t))
+    view_log.add(**_view(t, path="/second/"))
+    real, calls = view_log._write, []
+
+    def lost_after_the_first_good_view(views):
+        calls.append(len(views))
+        if len(calls) == 4:
+            raise OSError("away")
+        real(views)
+
+    monkeypatch.setattr(view_log, "_write", lost_after_the_first_good_view)
+    assert view_log.flush() == 1 and [v["path"] for v in view_log._WAITING] == ["/second/"]
+    monkeypatch.setattr(view_log, "_write", real)
+    assert view_log.flush() == 1 and _count(t) == 2
+
+
 def test_old_views_are_cleaned_up_and_a_year_is_always_kept(monkeypatch):
     t = make_tenant()
     now = datetime.now(timezone.utc)

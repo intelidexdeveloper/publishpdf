@@ -105,6 +105,19 @@ class Settings(BaseSettings):
     allow_self_signup: bool = Field(default=True, alias="ALLOW_SELF_SIGNUP")
     # Guards on self sign-up (app.security.signup_guard). 0 turns a limit off.
     signups_per_ip_per_day: int = Field(default=3, ge=0, alias="SIGNUPS_PER_IP_PER_DAY")
+    # The same two limits for the machine that actually connected to our host (a proxy's own address
+    # when there is one, shared by everyone behind it: hence higher). It can't be made up.
+    signups_per_peer_per_day: int = Field(default=200, ge=0, alias="SIGNUPS_PER_PEER_PER_DAY")
+    codes_per_peer_per_hour: int = Field(default=500, ge=0, alias="CODES_PER_PEER_PER_HOUR")
+    # How many of our own proxies a request passes: each adds the address it saw to the end of
+    # X-Forwarded-For, so the visitor's is this many from the end, whatever the request itself
+    # claimed before that. 2: the dashboard's host (Vercel), then the API's host. 0: none.
+    trusted_proxy_hops: int = Field(default=2, ge=0, le=10, alias="TRUSTED_PROXY_HOPS")
+    # Set here and on the dashboard's host (sent as X-PPDF-Proxy): a request without it came straight
+    # to the API's host, so only the last address is believed.
+    trusted_proxy_secret: str | None = Field(default=None, alias="TRUSTED_PROXY_SECRET")
+    # The public "Use the demo account" button: a look around, never an upload or a change.
+    demo_enabled: bool = Field(default=True, alias="DEMO_ENABLED")
     codes_per_ip_per_hour: int = Field(default=20, ge=0, alias="CODES_PER_IP_PER_HOUR")
     block_disposable_email: bool = Field(default=True, alias="BLOCK_DISPOSABLE_EMAIL")
     extra_blocked_email_domains: str | None = Field(default=None, alias="EXTRA_BLOCKED_EMAIL_DOMAINS")

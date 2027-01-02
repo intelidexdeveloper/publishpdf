@@ -1,7 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { api, post, ROLE_LABEL, type Role } from "../api";
+import { api, ApiError, post, ROLE_LABEL, type Role } from "../api";
 import { enterApp } from "../enter";
 import { Button, Loading } from "../components/Spinner";
 
@@ -21,14 +21,17 @@ export default function InviteAccept() {
     enabled: !!token,
   });
 
+  const [other, setOther] = useState<string | null>(null);      // signed in here as someone else
+
   async function accept() {
     setBusy(true);
     setError(null);
     try {
-      await post("/api/auth/invites/accept", { token });
+      await post("/api/auth/invites/accept", { token, switch: other !== null });
       await enterApp(qc, navigate);
     } catch (e) {
-      setError((e as Error).message);
+      if (e instanceof ApiError && e.field === "other_account") setOther(e.detail);
+      else setError((e as Error).message);
       setBusy(false);
     }
   }
@@ -49,8 +52,9 @@ export default function InviteAccept() {
             <strong>{preview.data.email}</strong> has been invited to <strong>{preview.data.tenant_name}</strong> as{" "}
             {ROLE_LABEL[preview.data.role]}.
           </p>
+          {other && <p className="error" role="alert">{other} Accept again to switch accounts.</p>}
           {error && <p className="error">{error}</p>}
-          <Button className="primary" busy={busy} busyLabel="Joining the workspace" onClick={accept}>Accept invitation</Button>
+          <Button className="primary" busy={busy} busyLabel="Joining the workspace" onClick={accept}>{other ? "Switch account and accept" : "Accept invitation"}</Button>
         </>
       )}
     </div>

@@ -9,7 +9,6 @@ import AdminAccounts from "./pages/AdminAccounts";
 import AdminIssues from "./pages/AdminIssues";
 import AdminJobs from "./pages/AdminJobs";
 import AdminOverview from "./pages/AdminOverview";
-import AdminPaymentTest from "./pages/AdminPaymentTest"; // TEMPORARY
 import AdminTenantDetail from "./pages/AdminTenantDetail";
 import Analytics from "./pages/Analytics";
 import Domain from "./pages/Domain";
@@ -139,7 +138,6 @@ function Authenticated() {
             <Route path="admin/tenants/:ref" element={<AdminTenantDetail />} />
             <Route path="admin/jobs" element={<AdminJobs />} />
             <Route path="admin/issues" element={<AdminIssues />} />
-            <Route path="admin/payment-test" element={<AdminPaymentTest />} />
           </>
         )}
         <Route path=":ws" element={<WorkspaceGate />}>

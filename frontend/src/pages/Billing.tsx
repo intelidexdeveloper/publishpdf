@@ -57,7 +57,7 @@ export default function Billing() {
 function planEnd(p: PlanState): string {
   if (p.next && p.paid_through) return `${p.next.name} starts on ${utcDay(p.next.starts_at)}, when this month ends`;
   if (p.paid_through && p.cancelled_at) return `Cancelled. Your plan ends on ${utcDay(p.paid_through)}`;
-  if (p.paid_through) return `Paid through ${utcDay(p.paid_through)}. Nothing renews by itself`;
+  if (p.paid_through) return `Paid through ${utcDay(p.paid_through)}. ${p.renews_itself ? "Your saved card is then charged for the next month, unless you cancel" : "Nothing renews by itself"}`;
   if (p.trial) return p.trial.ended ? `Your free trial ended on ${utcDay(p.trial.ends_at)}` : `Your free trial ends on ${utcDay(p.trial.ends_at)}`;
   if (p.plan_info?.price_inr_month === 0) return "Free plan, with no end date";
   return "Set up for you by PublishPDF";
@@ -223,7 +223,9 @@ function Payments({ plan }: { plan: PlanState | undefined }) {
       <ul className="bp-facts">
         <li><strong>One checkout for everything.</strong> <span className="muted">Plans and top-ups open Razorpay's checkout; you choose how to pay there.</span></li>
         <li><strong>Nothing stored here.</strong> <span className="muted">PublishPDF never sees or keeps your payment details. Razorpay handles them.</span></li>
-        <li><strong>Nothing renews by itself.</strong> <span className="muted">Each plan month and each top-up of pages is a single payment, with a receipt in your transaction history.</span></li>
+        {plan?.renews_itself
+          ? <li><strong>Your plan renews each month.</strong> <span className="muted">The card or UPI you saved for the free trial is charged monthly until you cancel the plan. Top-ups are single payments.</span></li>
+          : <li><strong>Nothing renews by itself.</strong> <span className="muted">Each plan month and each top-up of pages is a single payment, with a receipt in your transaction history.</span></li>}
       </ul>
       {plan && !plan.payments_ready && <p className="callout info small bp-note">{PAY_OFF}</p>}
     </Section>

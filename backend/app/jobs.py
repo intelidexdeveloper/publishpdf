@@ -391,7 +391,8 @@ def work_forever(worker_id: str | None = None, *, recycle: bool = False) -> None
 def _slot(worker_id: str) -> None:  # pragma: no cover - child process entrypoint
     import logging
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    from app import domain_jobs, payments, pipeline, search, view_log  # noqa: F401 - registers handlers (payments: reconciliation)
+    from app.security import limits  # noqa: F401 - its hourly clean-up
+    from app import domain_jobs, payments, pipeline, search, upload_cleanup, view_log  # noqa: F401 - registers handlers (payments: reconciliation)
     work_forever(worker_id, recycle=True)
 
 

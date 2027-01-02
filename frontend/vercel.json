@@ -9,6 +9,21 @@
       "headers": [{ "key": "x-vercel-enable-rewrite-caching", "value": "1" }]
     }
   ],
+  "routes": [
+    {
+      "src": "/api/(.*)",
+      "transforms": [
+        {
+          "type": "request.headers",
+          "op": "set",
+          "target": { "key": "x-ppdf-proxy" },
+          "args": "$TRUSTED_PROXY_SECRET",
+          "env": ["TRUSTED_PROXY_SECRET"]
+        }
+      ],
+      "continue": true
+    }
+  ],
   "rewrites": [
     { "source": "/en-us/", "destination": "/en-us/index.html" },
     { "source": "/en-us", "destination": "/en-us/index.html" },

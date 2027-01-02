@@ -25,6 +25,7 @@ from typing import Any
 from sqlalchemy import text
 
 from app.config import get_settings
+from app.plans import PLAN_NOW
 
 UPGRADE_FIELD = "upgrade"
 CARD_FIELD = "card"          # the trial needs a card first (app.card_trial)
@@ -46,7 +47,7 @@ def status(s, tenant_id) -> dict[str, Any] | None:
     """The workspace's trial as the dashboard shows it, or None when the trial rules don't apply
     (a paid plan, or the trial switched off). `s`: a session in the workspace's context."""
     cfg = get_settings()
-    row = s.execute(text("SELECT plan, trial_started_at, now() AS now FROM tenants WHERE id = :t"),
+    row = s.execute(text(f"SELECT {PLAN_NOW} AS plan, trial_started_at, now() AS now FROM tenants t WHERE t.id = :t"),
                     {"t": tenant_id}).one()
     if not applies(row.plan):
         return None
@@ -204,7 +205,7 @@ def limit_source(s, ctx, src):
     download_key hands out the build PDF (the first pages only)."""
     from app import jobs, storage
     from app.reports import source_key, store_source
-    row = s.execute(text("SELECT plan FROM tenants WHERE id = :t"), {"t": ctx.require_tenant()}).one()
+    row = s.execute(text(f"SELECT {PLAN_NOW} AS plan FROM tenants t WHERE t.id = :t"), {"t": ctx.require_tenant()}).one()
     pages = get_settings().trial_pages
     if not applies(row.plan) or not src.page_count or src.page_count <= pages:
         return src

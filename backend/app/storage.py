@@ -10,6 +10,8 @@ from __future__ import annotations
 import errno
 import hashlib
 import re
+from collections.abc import Iterator
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Protocol
@@ -36,6 +38,7 @@ class Backend(Protocol):
     def get(self, full_key: str) -> bytes: ...
     def exists(self, full_key: str) -> bool: ...
     def delete(self, full_key: str) -> None: ...
+    def list(self, prefix: str) -> Iterator[tuple[str, datetime]]: ...      # (full key, last written)
 
 
 class LocalBackend:
@@ -76,6 +79,11 @@ class LocalBackend:
     def delete(self, full_key: str) -> None:
         self._path(full_key).unlink(missing_ok=True)
 
+    def list(self, prefix: str) -> Iterator[tuple[str, datetime]]:
+        for p in self._path(prefix.rstrip("/")).glob("*"):
+            if p.is_file():
+                yield prefix + p.name, datetime.fromtimestamp(p.stat().st_mtime, timezone.utc)
+
 
 class S3Backend:
     """S3-compatible backend (AWS S3, Cloudflare R2, Railway buckets, MinIO). Bucket must be private."""
@@ -89,7 +97,8 @@ class S3Backend:
         self.client = boto3.client(
             "s3", region_name=region or ("auto" if endpoint_url else None), endpoint_url=endpoint_url,
             aws_access_key_id=access_key, aws_secret_access_key=secret_key,
-            config=Config(s3={"addressing_style": "path" if path_style else "auto"},
+            # (v4: only that signature covers an upload's size, see presigned_put)
+            config=Config(signature_version="s3v4", s3={"addressing_style": "path" if path_style else "auto"},
                           retries={"max_attempts": 5, "mode": "standard"},
                           # Non-AWS stores (Cloudflare R2, MinIO): boto3's default checksum
                           # headers (1.36+) aren't universally supported; send them only when needed.
@@ -116,17 +125,23 @@ class S3Backend:
     def delete(self, full_key: str) -> None:
         self.client.delete_object(Bucket=self.bucket, Key=full_key)
 
+    def list(self, prefix: str) -> Iterator[tuple[str, datetime]]:
+        for page in self.client.get_paginator("list_objects_v2").paginate(Bucket=self.bucket, Prefix=prefix):
+            for o in page.get("Contents", ()):
+                yield o["Key"], o["LastModified"]
+
     def presigned_get(self, full_key: str, *, content_type: str, disposition: str, expires: int = 900) -> str:
         """A short-lived link the browser can fetch this object from directly."""
         return self.client.generate_presigned_url(
             "get_object", Params={"Bucket": self.bucket, "Key": full_key, "ResponseContentType": content_type,
                                   "ResponseContentDisposition": disposition}, ExpiresIn=expires)
 
-    def presigned_put(self, full_key: str, content_type: str, expires: int = 900) -> str:
-        """A URL the browser can PUT exactly this object to, for `expires` seconds. (R2 has
-        no POST policies, so the size limit is checked after the upload instead.)"""
+    def presigned_put(self, full_key: str, content_type: str, size: int, expires: int = 900) -> str:
+        """A URL the browser can PUT exactly this object to, for `expires` seconds: `size` bytes, no
+        more and no less. The size is part of the signature, so the store refuses any other."""
         return self.client.generate_presigned_url(
-            "put_object", Params={"Bucket": self.bucket, "Key": full_key, "ContentType": content_type, **self.extra},
+            "put_object", Params={"Bucket": self.bucket, "Key": full_key, "ContentType": content_type,
+                                  "ContentLength": size, **self.extra},
             ExpiresIn=expires)
 
 
@@ -205,6 +220,18 @@ class VercelBlobBackend:
         r = self.http.post(self.API + "/delete", json={"urls": [self.url(full_key)]}, headers=self._headers())
         if r.status_code != 404:
             self._check(r, "delete")
+
+    def list(self, prefix: str) -> Iterator[tuple[str, datetime]]:
+        cursor: dict[str, str] = {}
+        while True:
+            r = self._send("GET", self.API, params={"prefix": prefix, "limit": "1000", **cursor}, headers=self._headers())
+            self._check(r, "list")
+            found = r.json()
+            for b in found.get("blobs", ()):
+                yield b["pathname"], datetime.fromisoformat(b["uploadedAt"].replace("Z", "+00:00"))
+            if not found.get("hasMore") or not found.get("cursor"):
+                return
+            cursor = {"cursor": found["cursor"]}
 
     def client_upload_token(self, full_key: str, *, max_bytes: int, valid_seconds: int = 900) -> str:
         """A token the BROWSER uploads with, straight to the store: large PDFs never pass
@@ -326,6 +353,20 @@ def delete(ctx: Context, key: str) -> None:
     _backend().delete(scoped_key(ctx, key))
 
 
+INCOMING = "incoming/"              # where a browser uploads straight to; moved on once it is opened
+
+
+def delete_unused_uploads(ctx: Context, older_than: timedelta) -> int:
+    """Delete the workspace's direct uploads nobody came back for (a closed tab, a file refused)."""
+    before, n = datetime.now(timezone.utc) - older_than, 0
+    prefix = scoped_key(ctx, INCOMING)
+    for full_key, at in _backend().list(prefix):
+        if full_key.startswith(prefix) and at < before:
+            _backend().delete(full_key)
+            n += 1
+    return n
+
+
 def direct_download_url(ctx: Context, key: str, *, filename: str = "report.pdf",
                         content_type: str = "application/pdf", inline: bool = True) -> str | None:
     """A signed link straight to storage for a large file (S3 / Cloudflare R2), so a
@@ -342,16 +383,16 @@ def direct_download_url(ctx: Context, key: str, *, filename: str = "report.pdf",
         return None
 
 
-def direct_upload(ctx: Context, key: str, max_bytes: int) -> dict | None:
+def direct_upload(ctx: Context, key: str, max_bytes: int, *, size: int) -> dict | None:
     """How the browser can send a large PDF straight to storage, skipping the API's request
     size limit: a Vercel Blob client token, or a presigned PUT URL (S3 / Cloudflare R2).
     None: no direct path; the file goes through the API as a form upload."""
     backend = _backend()
     if isinstance(backend, VercelBlobBackend):
         return {"mode": "direct", "pathname": scoped_key(ctx, key),
-                "token": backend.client_upload_token(scoped_key(ctx, key), max_bytes=max_bytes)}
+                "token": backend.client_upload_token(scoped_key(ctx, key), max_bytes=min(size, max_bytes))}
     if isinstance(backend, S3Backend):
-        return {"mode": "presigned", "url": backend.presigned_put(scoped_key(ctx, key), "application/pdf"),
+        return {"mode": "presigned", "url": backend.presigned_put(scoped_key(ctx, key), "application/pdf", size),
                 "headers": {"Content-Type": "application/pdf",
                             **({"x-amz-server-side-encryption": backend.extra["ServerSideEncryption"]}
                                if backend.extra.get("ServerSideEncryption") else {})}}

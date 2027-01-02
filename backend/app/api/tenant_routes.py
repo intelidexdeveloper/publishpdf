@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app import audit, db
 from app.api.deps import require, tenant_ctx
 from app.models import AuditEntry, Invite, Job, Membership, Tenant, User
-from app.security.auth import create_invite
+from app.security.auth import create_invite, lock_members
 from app.tenancy import Context, Role
 
 router = APIRouter(prefix="/api/tenants/{tenant_id}", tags=["tenant"])
@@ -79,6 +79,7 @@ def revoke_invite(invite_id: uuid.UUID, ctx: Context = Depends(require("team.man
 @router.patch("/members/{user_id}")
 def change_role(user_id: uuid.UUID, body: RoleIn, ctx: Context = Depends(require("team.manage"))) -> dict:
     with db.session(ctx) as s:
+        lock_members(s, ctx.require_tenant())
         m = _membership(s, ctx, user_id)
         if m.role == Role.client_admin.value and body.role != Role.client_admin:
             _ensure_other_admin(s, ctx, user_id)
@@ -92,6 +93,7 @@ def change_role(user_id: uuid.UUID, body: RoleIn, ctx: Context = Depends(require
 @router.delete("/members/{user_id}", status_code=204)
 def remove_member(user_id: uuid.UUID, ctx: Context = Depends(require("team.manage"))) -> None:
     with db.session(ctx) as s:
+        lock_members(s, ctx.require_tenant())
         m = _membership(s, ctx, user_id)
         if m.role == Role.client_admin.value:
             _ensure_other_admin(s, ctx, user_id)
@@ -109,8 +111,8 @@ def _membership(s: Session, ctx: Context, user_id: uuid.UUID) -> Membership:
 
 
 def _ensure_other_admin(s: Session, ctx: Context, leaving_user_id: uuid.UUID) -> None:
-    others = s.scalar(select(func.count()).select_from(Membership).where(
-        Membership.tenant_id == ctx.tenant_id, Membership.role == Role.client_admin.value,
+    others = s.scalar(select(func.count()).select_from(Membership).join(User, User.id == Membership.user_id).where(
+        User.disabled_at.is_(None), Membership.tenant_id == ctx.tenant_id, Membership.role == Role.client_admin.value,
         Membership.user_id != leaving_user_id))
     if not others:
         raise HTTPException(409, "A workspace needs at least one admin. Make someone else admin first.")

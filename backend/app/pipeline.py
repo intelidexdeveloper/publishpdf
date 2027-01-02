@@ -35,9 +35,11 @@ from app.reports import (
     enqueue_stage,
     extraction_key,
     fiscal_year_labels,
+    has_people_decisions,
     latest_run_no,
     number_items,
     logo_src,
+    period_dates,
     settings_for,
     source_key,
     unique_site_path,
@@ -133,11 +135,17 @@ def stage_extract(ctx: Context, payload: dict[str, Any]) -> dict[str, Any]:
         v = _version(s, payload)
         report = s.get(Report, v.report_id)
         assert report is not None
+        if v.published_at is not None:
+            return {"skipped": "published: its figures never change"}
+        if has_people_decisions(v.schema_json):
+            # (an old job run again by a platform admin: reading the PDF anew would drop corrections)
+            enqueue_stage(s, ctx, v, "render", force=True)
+            return {"skipped": "a person has reviewed this document: only its page is built again"}
         vid, sha, version_no = v.id, v.source_sha256, v.version_no
         meta = {"company_name": report.company_name, "report_type": report.report_type,
                 "fiscal_year": report.fiscal_year, "period": report.period, "currency": report.currency,
                 "reporting_unit": report.reporting_unit, "version": version_no,
-                "fiscal_year_label": fiscal_year_labels(s, [report.id]).get(report.id)}
+                "fiscal_year_label": fiscal_year_labels(s, [report.id]).get(report.id), **period_dates(s, report.id)}
         from app.models import SourceFile
         src = s.get(SourceFile, v.source_file_id)
         meta["filename"] = src.original_filename if src else None

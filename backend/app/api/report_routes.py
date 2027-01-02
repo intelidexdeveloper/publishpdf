@@ -9,10 +9,11 @@ import uuid
 from collections import OrderedDict
 from copy import deepcopy
 from datetime import datetime, timezone
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import defer
@@ -107,7 +108,9 @@ def _get_report(s, report_id: uuid.UUID) -> Report:
 def _get_version(s, report_id: uuid.UUID, version_id: uuid.UUID) -> ReportVersion:
     # schema_json is the full extraction. Load it only when a handler reads it.
     v = s.scalars(select(ReportVersion).options(defer(ReportVersion.schema_json))
-                  .where(ReportVersion.id == version_id, ReportVersion.report_id == report_id)).first()
+                  .join(Report, Report.id == ReportVersion.report_id)
+                  .where(ReportVersion.id == version_id, ReportVersion.report_id == report_id,
+                         Report.deleted_at.is_(None))).first()       # (a deleted report's versions go with it)
     if v is None:
         raise HTTPException(404, "Version not found.")
     return v
@@ -156,12 +159,13 @@ def report_json(r: Report, versions: list[ReportVersion], fy_label: str | None =
 
 
 @router.post("", status_code=201)
-async def upload(file: UploadFile = File(...), company_name: str = Form(...), report_type: str = Form(...),
-                 fiscal_year: str = Form(...), period: str = Form(...), currency: str = Form(...),
-                 reporting_unit: str = Form(...), period_start: str | None = Form(None),
-                 period_end: str | None = Form(None), ctx: Context = Depends(require("report.upload"))) -> dict:
+def upload(file: UploadFile = File(...), company_name: str = Form(...), report_type: str = Form(...),
+           fiscal_year: str = Form(...), period: str = Form(...), currency: str = Form(...),
+           reporting_unit: str = Form(...), period_start: str | None = Form(None),
+           period_end: str | None = Form(None), ctx: Context = Depends(require("report.upload"))) -> dict:
+    # (not async: reading a large PDF takes seconds, and would hold up every other request)
     limit = get_settings().max_upload_mb * 1024 * 1024
-    data = await file.read(limit + 1)
+    data = file.file.read(limit + 1)
     try:
         with db.session(ctx) as s:
             trial.check_upload(s, ctx)          # the free trial's days and daily PDFs
@@ -182,7 +186,7 @@ async def upload(file: UploadFile = File(...), company_name: str = Form(...), re
 
 class UploadUrlIn(BaseModel):
     filename: str
-    size_bytes: int
+    size_bytes: int = Field(gt=0)
 
 
 @router.post("/upload-url")
@@ -200,7 +204,7 @@ def upload_url(body: UploadUrlIn, ctx: Context = Depends(require("report.upload"
     except ReportError as e:
         raise _err(e) from e
     key = f"incoming/{uuid.uuid4().hex}.pdf"
-    dest = storage.direct_upload(ctx, key, limit)
+    dest = storage.direct_upload(ctx, key, limit, size=body.size_bytes)
     if dest is None:
         return {"mode": "form"}
     return {**dest, "key": key}
@@ -209,11 +213,11 @@ def upload_url(body: UploadUrlIn, ctx: Context = Depends(require("report.upload"
 _INCOMING = re.compile(r"^incoming/[0-9a-f]{32}\.pdf$")
 
 
-async def _pdf_from_request(file: UploadFile | None, incoming: str | None) -> tuple[bytes, str, str | None]:
+def _pdf_from_request(file: UploadFile | None, incoming: str | None) -> tuple[bytes, str, str | None]:
     """The uploaded PDF: sent in this request, or already uploaded straight to storage."""
     limit = get_settings().max_upload_mb * 1024 * 1024
     if file is not None:
-        return await file.read(limit + 1), file.filename or "report.pdf", None
+        return file.file.read(limit + 1), file.filename or "report.pdf", None
     if not incoming or not _INCOMING.match(incoming):
         raise HTTPException(400, "Choose a PDF to upload.")
     return b"", "report.pdf", incoming
@@ -286,11 +290,12 @@ def _refuse_a_scan(data: bytes) -> None:
 
 
 @router.post("/inspect")
-async def inspect(file: UploadFile | None = File(None), incoming: str | None = Form(None),
-                  filename: str | None = Form(None), ctx: Context = Depends(require("report.upload"))) -> dict:
-    """Step 1 of upload: store the PDF and suggest its metadata for the user to confirm."""
+def inspect(file: UploadFile | None = File(None), incoming: str | None = Form(None),
+            filename: str | None = Form(None), ctx: Context = Depends(require("report.upload"))) -> dict:
+    """Step 1 of upload: store the PDF and suggest its metadata for the user to confirm.
+    (Not async: reading a large PDF takes seconds, and would hold up every other request.)"""
     from app.extraction.detect import detect_metadata
-    data, name, key = await _pdf_from_request(file, incoming)
+    data, name, key = _pdf_from_request(file, incoming)
     if key:
         data, name = _read_incoming(ctx, key), filename or name
     try:
@@ -906,8 +911,9 @@ def thumb(report_id: uuid.UUID, version_id: uuid.UUID, ctx: Context = Depends(re
     else 404 and the list shows a placeholder."""
     from app.reports import pdf_page_key, thumb_key
     with db.session(ctx) as s:
-        sha = s.scalar(select(ReportVersion.source_sha256).where(ReportVersion.id == version_id,
-                                                                 ReportVersion.report_id == report_id))
+        sha = s.scalar(select(ReportVersion.source_sha256).join(Report, Report.id == ReportVersion.report_id)
+                       .where(ReportVersion.id == version_id, ReportVersion.report_id == report_id,
+                              Report.deleted_at.is_(None)))
     if not sha:
         raise HTTPException(404, "Not found.")
     for key in (thumb_key(sha), pdf_page_key(sha, 1)):
@@ -927,7 +933,8 @@ def page_image(report_id: uuid.UUID, version_id: uuid.UUID, page: int, zoom: flo
         row = s.execute(
             select(ReportVersion.source_sha256, SourceFile.page_count)
             .join(SourceFile, SourceFile.id == ReportVersion.source_file_id)
-            .where(ReportVersion.id == version_id, ReportVersion.report_id == report_id)
+            .join(Report, Report.id == ReportVersion.report_id)
+            .where(ReportVersion.id == version_id, ReportVersion.report_id == report_id, Report.deleted_at.is_(None))
         ).one_or_none()
     if row is None:
         raise HTTPException(404, "Version not found.")
@@ -1074,9 +1081,11 @@ def rerun(report_id: uuid.UUID, version_id: uuid.UUID, ctx: Context = Depends(re
         if v.published_at is not None:
             raise HTTPException(409, "Published versions can't be re-processed. Create a new draft.")
         # Full re-run from the PDF. Human reviews on the old schema don't carry over, so
-        # only offer it before anyone has reviewed figures on this version.
-        from app.models import FigureReview
-        if s.scalar(select(func.count()).select_from(FigureReview).where(FigureReview.version_id == v.id)):
+        # only offer it before anyone has reviewed figures on this version, or on the one it
+        # was copied from (the copy holds those decisions in its schema).
+        from app.reports import has_people_decisions
+        if has_people_decisions(v.schema_json) or s.scalar(
+                select(func.count()).select_from(FigureReview).where(FigureReview.version_id == v.id)):
             enqueue_stage(s, ctx, v, "render", force=True)
         else:
             enqueue_stage(s, ctx, v, "extract", force=True)
@@ -1226,6 +1235,25 @@ def issue_evidence(report_id: uuid.UUID, version_id: uuid.UUID, issue_id: uuid.U
     return text_evidence.evidence(pdf, page, message, web, near)
 
 
+def _flag_question(i: ValidationIssue) -> tuple[str | None, ...]:
+    """What a colleague's flag asks: two flags with the same answer here are decided together. A
+    figure's flags all ask about that figure. A section's flags have no figure, and each note is
+    its own question: a small remark answered must not clear "do not publish"."""
+    return (i.fid,) if i.fid else (None, i.section_id, i.message)
+
+
+def _answer_flags(s, ctx: Context, v: ReportVersion, answers: dict[tuple[str | None, ...], str]) -> None:
+    """Close the open flags asking these questions ({_flag_question: action}), every copy of them
+    (flags are carried across runs). Done before the decision is applied: applying it counts what
+    is still open."""
+    for i in s.scalars(select(ValidationIssue).where(ValidationIssue.version_id == v.id,
+                                                     ValidationIssue.check_name == "reviewer_flag",
+                                                     ValidationIssue.status == "open")):
+        if action := answers.get(_flag_question(i)):
+            i.status, i.resolution, i.resolved_by = "resolved", action, ctx.user_id
+            i.resolved_at = func.now()
+
+
 @router.post("/{report_id}/versions/{version_id}/issues/{issue_id}/resolve")
 def resolve_issue(report_id: uuid.UUID, version_id: uuid.UUID, issue_id: uuid.UUID, body: ResolveIn,
                   ctx: Context = Depends(require("report.edit_figure"))) -> dict:
@@ -1240,6 +1268,8 @@ def resolve_issue(report_id: uuid.UUID, version_id: uuid.UUID, issue_id: uuid.UU
             raise HTTPException(409, "This is a platform problem, not a figure to review. Our team has been alerted; "
                                      "re-run processing or contact support.")
         try:
+            if i.check_name == "reviewer_flag":
+                _answer_flags(s, ctx, v, {_flag_question(i): body.action})
             if i.fid:
                 apply_figure_action(s, ctx, v, i.fid, body.action, body.value, body.note)
             elif body.action == "confirm":
@@ -1260,13 +1290,6 @@ def resolve_issue(report_id: uuid.UUID, version_id: uuid.UUID, issue_id: uuid.UU
                     ValidationIssue.check_name.not_in(("rendered_page", "schema", "reviewer_flag")))):
                 other.status, other.resolution, other.resolved_by = "resolved", body.action, ctx.user_id
                 other.resolved_at = func.now()
-        if i.check_name == "reviewer_flag":
-            # flags are carried across runs; mark every copy resolved
-            for other in s.scalars(select(ValidationIssue).where(ValidationIssue.version_id == v.id,
-                                                                  ValidationIssue.check_name == "reviewer_flag",
-                                                                  ValidationIssue.fid == i.fid,
-                                                                  ValidationIssue.status == "open")):
-                other.status, other.resolution, other.resolved_by = "resolved", body.action, ctx.user_id
         return {"status": "resolved", "revalidating": True, "version": version_json(v)}
 
 
@@ -1354,6 +1377,8 @@ def review_issues(report_id: uuid.UUID, version_id: uuid.UUID, body: ReviewBatch
         order = {d.issue_id: n for n, d in enumerate(body.items)}
         issues.sort(key=lambda i: order[i.id])
         try:
+            _answer_flags(s, ctx, v, {_flag_question(i): wanted[i.id].action for i in issues
+                                      if i.check_name == "reviewer_flag"})
             rebuild = apply_review_batch(s, ctx, v, [(i, wanted[i.id].action, wanted[i.id].value) for i in issues],
                                          body.note)
             for i in issues:
@@ -1371,15 +1396,6 @@ def review_issues(report_id: uuid.UUID, version_id: uuid.UUID, body: ReviewBatch
                         ValidationIssue.id.not_in(set(wanted)), ValidationIssue.check_name.not_in(NOT_BULK))):
                     other.status, other.resolution, other.resolved_by = "resolved", action_of[other.fid], ctx.user_id
                     other.resolved_at = func.now()
-            flagged = {i.fid for i in issues if i.check_name == "reviewer_flag"}
-            if flagged:
-                # flags are carried across runs: every copy is answered
-                for other in s.scalars(select(ValidationIssue).where(
-                        ValidationIssue.version_id == v.id, ValidationIssue.check_name == "reviewer_flag",
-                        ValidationIssue.status == "open", ValidationIssue.id.not_in(set(wanted)))):
-                    if other.fid in flagged:
-                        other.status, other.resolution, other.resolved_by = "resolved", "confirm", ctx.user_id
-                        other.resolved_at = func.now()
             job = apply_changes(s, ctx, v) if rebuild else None
         except ReportError as e:
             raise _err(e) from e
@@ -1407,7 +1423,7 @@ def figure_action(report_id: uuid.UUID, version_id: uuid.UUID, fid: str, body: F
 class FlagIn(BaseModel):
     fid: str | None = None
     section_id: str | None = None
-    note: str = Field(min_length=3, max_length=2000)
+    note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=2000)]
 
 
 @router.post("/{report_id}/versions/{version_id}/flags", status_code=201)
@@ -1437,7 +1453,7 @@ def reviews(report_id: uuid.UUID, version_id: uuid.UUID, ctx: Context = Depends(
 
 class CommentIn(BaseModel):
     section_id: str = Field(min_length=1, max_length=20)
-    body: str = Field(min_length=1, max_length=5000)
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
 
 
 @router.get("/{report_id}/versions/{version_id}/comments")
@@ -1481,20 +1497,57 @@ def resolve_comment(report_id: uuid.UUID, version_id: uuid.UUID, comment_id: uui
 # ------------------------------------------------------------------ preview
 
 
-PREVIEW_SYNC = """<script>(function(){var s=[].slice.call(document.querySelectorAll('[data-section]'));
-var P=[].slice.call(document.querySelectorAll('.leaf[id^="p"]'));
-function num(e){return +e.id.slice(1)}
-function cur(L){var b=null;L.forEach(function(e){if(e.getBoundingClientRect().top<120)b=e});return b||L[0]}
-var last=null;function tick(){var L=s.length?s:P,e=cur(L);if(!e||e===last)return;last=e;
-parent.postMessage(s.length?{ppdf:'section',id:e.getAttribute('data-section')}:{ppdf:'page',page:num(e)},'*')}
-addEventListener('scroll',tick,{passive:true});
-addEventListener('load',function(){if(P.length&&!s.length){var menu=[].slice.call(document.querySelectorAll('.edition-rail a')).map(function(a){return{label:a.textContent.trim(),page:+a.getAttribute('href').slice(2)}});
-parent.postMessage({ppdf:'edition',menu:menu,parts:P.map(num)},'*')}tick()});
-addEventListener('message',function(m){var d=m.data||{};if(d.ppdf==='goto'){var e=document.querySelector('[data-section="'+d.id+'"]');if(e)e.scrollIntoView()}
-if(d.ppdf==='gotoPage'){var t=P.filter(function(e){return num(e)>=d.page})[0]||P[P.length-1];if(t)t.scrollIntoView()}});
-document.addEventListener('click',function(ev){var a=ev.target.closest('[data-fig]');if(a)parent.postMessage({ppdf:'figure',id:a.getAttribute('data-fig')},'*')});
-if(parent!==window){var c=document.createElement('style');c.textContent='[data-fig]{cursor:pointer}[data-fig]:hover{outline:2px solid #3B82F6;outline-offset:1px}';document.head.appendChild(c)}
+# The dashboard shows the preview beside the PDF and keeps the two together (PreviewTab.tsx). A page's
+# web page marks where each PDF page starts (id="p14", in every look), so a place on either side is a
+# PDF page and how far down it: 14.25. This script says where the reader is ("at"), and goes where the
+# PDF is ("goto"). Only the side the reader last touched leads, so the two never push each other about.
+PREVIEW_SYNC = """<script>(function(){if(parent===window)return;
+var REF=120,lead=true,want=null,due=false,O=location.origin,S=[].slice;
+function marks(){var out=[],last=-1e9;
+S.call(document.querySelectorAll('[id^="p"]')).filter(function(e){return/^p\\d+$/.test(e.id)&&e.getClientRects().length})
+.map(function(e){return[+e.id.slice(1),e.getBoundingClientRect().top+scrollY]}).sort(function(a,b){return a[0]-b[0]})
+.forEach(function(m){if(m[1]>=last){out.push(m);last=m[1]}});return out}
+function height(){return document.documentElement.scrollHeight}
+function next(m,i){return m[i+1]||[m[i][0]+1,Math.max(height(),m[i][1]+1)]}
+function at(){var m=marks(),max=height()-innerHeight,y=scrollY+REF,i=0;if(!m.length)return null;
+if(max>2&&scrollY>=max-2)return m[m.length-1][0]+.999;if(y<m[0][1])return m[0][0];
+while(m[i+1]&&m[i+1][1]<=y)i++;var b=next(m,i);return m[i][0]+(b[0]-m[i][0])*Math.min(.999,(y-m[i][1])/(b[1]-m[i][1]))}
+function section(){var b=null;S.call(document.querySelectorAll('[data-section]')).forEach(function(e){if(!b||e.getBoundingClientRect().top<REF)b=e});
+return b&&b.getAttribute('data-section')}
+function say(load){due=false;if(lead||load)parent.postMessage({ppdf:'at',page:at(),section:section(),load:!!load},O)}
+function go(){var m=marks(),i=0;if(!m.length||want===null)return;while(m[i+1]&&m[i+1][0]<=want)i++;
+var b=next(m,i),f=Math.max(0,Math.min(1,(want-m[i][0])/(b[0]-m[i][0])));
+scrollTo({top:Math.max(0,m[i][1]+f*(b[1]-m[i][1])-REF),behavior:'instant'})}
+addEventListener('scroll',function(){if(lead&&!due){due=true;requestAnimationFrame(function(){say()})}},{passive:true});
+['wheel','touchstart','pointerdown','keydown'].forEach(function(n){addEventListener(n,function(){if(!lead){lead=true;want=null}
+parent.postMessage({ppdf:'lead'},O)},{passive:true,capture:true})});
+addEventListener('message',function(m){var d=m.data||{};if(m.source!==parent||m.origin!==O||d.ppdf!=='goto')return;lead=false;want=+d.page;go()});
+addEventListener('load',function(){say(true);if(window.ResizeObserver)new ResizeObserver(function(){if(!lead)go()}).observe(document.body)});
+document.addEventListener('click',function(ev){var a=ev.target.closest('[data-fig]');if(a)parent.postMessage({ppdf:'figure',id:a.getAttribute('data-fig')},O)});
+var c=document.createElement('style');c.textContent='[data-fig]{cursor:pointer}[data-fig]:hover{outline:2px solid #3B82F6;outline-offset:1px}';document.head.appendChild(c)
 })();</script>"""
+
+_PAGE_MARK = re.compile(r'\bid="p(\d+)"')
+
+
+@router.get("/{report_id}/versions/{version_id}/preview-pages")
+def preview_pages(report_id: uuid.UUID, version_id: uuid.UUID, ctx: Context = Depends(require("report.view"))) -> dict:
+    """Which file of the preview shows each PDF page (a long report is a web page per chapter), for
+    the PDF beside it to open the right one. `home`: the one the preview opens with."""
+    with db.session(ctx) as s:
+        v = _get_version(s, report_id, version_id)
+        if not v.bundle_key:
+            raise HTTPException(409, "The page hasn't been generated yet.")
+        bundle = v.bundle_key
+    files = [f for f in json.loads(storage.get(ctx, bundle + "_files.json")) if f.endswith(".html")]
+    home = min((f for f in files if f.endswith("/index.html")), key=len, default=None)
+    pages: dict[str, str] = {}
+    if len(files) > 1:
+        got = storage.get_many(ctx, [bundle + f for f in files])
+        for f in sorted(files, key=lambda f: (f != home, f)):
+            for n in _PAGE_MARK.findall(got[bundle + f].decode("utf-8", "replace")):
+                pages.setdefault(n, f)
+    return {"home": home, "pages": pages}
 
 
 @router.get("/{report_id}/versions/{version_id}/preview")

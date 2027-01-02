@@ -28,9 +28,29 @@ def _db_unreachable(exc: BaseException) -> bool:
     """A lost or refused database connection: the person gets a plain sentence (and a 503),
     not the server's address; the full error stays in the log."""
     from sqlalchemy.exc import DBAPIError, OperationalError
-    if isinstance(exc, OperationalError):
+    if not isinstance(exc, DBAPIError):
+        return False
+    if exc.connection_invalidated:
         return True
-    return isinstance(exc, DBAPIError) and bool(exc.connection_invalidated)
+    # OperationalError covers more than a lost connection: a value too long for an index, a
+    # deadlock. SQLSTATE says which (none at all: no answer came from a server).
+    state = getattr(exc.orig, "sqlstate", None)
+    return isinstance(exc, OperationalError) and (not state or state[:2] in ("08", "53", "57", "58"))
+
+
+BAD_VALUE = "One of the values sent can't be used: it is too long, out of range or holds characters that can't be stored."
+
+
+def _bad_value(exc: BaseException) -> bool:
+    """The database (or its driver) refused a value someone sent: theirs to correct, not our fault."""
+    from sqlalchemy.exc import DataError, DBAPIError, StatementError
+    if isinstance(exc, DataError):
+        return True
+    if isinstance(exc, DBAPIError):
+        return str(getattr(exc.orig, "sqlstate", None) or "")[:2] in ("22", "54")
+    if isinstance(exc, StatementError):                       # (a parameter that isn't even a uuid, say)
+        return isinstance(exc.orig, (ValueError, TypeError, AttributeError, OverflowError))
+    return isinstance(exc, UnicodeEncodeError)                # (half an emoji in a JSON string)
 
 
 def _public_failure(exc: Exception) -> str:
@@ -74,6 +94,9 @@ def create_app() -> FastAPI:
     async def show_failure(request: Request, exc: Exception):
         if isinstance(exc, HTTPException):
             return await http_exception_handler(request, exc)
+        if _bad_value(exc):
+            logging.getLogger("app").warning("a value sent was refused (%s %s)", request.method, request.url.path, exc_info=exc)
+            return JSONResponse({"detail": BAD_VALUE}, status_code=422)
         import uuid as _uuid
         ref = _uuid.uuid4().hex[:8]
         logging.getLogger("app").exception("request failed (ref %s)", ref)
