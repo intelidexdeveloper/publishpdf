@@ -1226,6 +1226,25 @@ def issue_evidence(report_id: uuid.UUID, version_id: uuid.UUID, issue_id: uuid.U
     return text_evidence.evidence(pdf, page, message, web, near)
 
 
+def _flag_question(i: ValidationIssue) -> tuple[str | None, ...]:
+    """What a colleague's flag asks: two flags with the same answer here are decided together. A
+    figure's flags all ask about that figure. A section's flags have no figure, and each note is
+    its own question: a small remark answered must not clear "do not publish"."""
+    return (i.fid,) if i.fid else (None, i.section_id, i.message)
+
+
+def _answer_flags(s, ctx: Context, v: ReportVersion, answers: dict[tuple[str | None, ...], str]) -> None:
+    """Close the open flags asking these questions ({_flag_question: action}), every copy of them
+    (flags are carried across runs). Done before the decision is applied: applying it counts what
+    is still open."""
+    for i in s.scalars(select(ValidationIssue).where(ValidationIssue.version_id == v.id,
+                                                     ValidationIssue.check_name == "reviewer_flag",
+                                                     ValidationIssue.status == "open")):
+        if action := answers.get(_flag_question(i)):
+            i.status, i.resolution, i.resolved_by = "resolved", action, ctx.user_id
+            i.resolved_at = func.now()
+
+
 @router.post("/{report_id}/versions/{version_id}/issues/{issue_id}/resolve")
 def resolve_issue(report_id: uuid.UUID, version_id: uuid.UUID, issue_id: uuid.UUID, body: ResolveIn,
                   ctx: Context = Depends(require("report.edit_figure"))) -> dict:
@@ -1240,6 +1259,8 @@ def resolve_issue(report_id: uuid.UUID, version_id: uuid.UUID, issue_id: uuid.UU
             raise HTTPException(409, "This is a platform problem, not a figure to review. Our team has been alerted; "
                                      "re-run processing or contact support.")
         try:
+            if i.check_name == "reviewer_flag":
+                _answer_flags(s, ctx, v, {_flag_question(i): body.action})
             if i.fid:
                 apply_figure_action(s, ctx, v, i.fid, body.action, body.value, body.note)
             elif body.action == "confirm":
@@ -1260,13 +1281,6 @@ def resolve_issue(report_id: uuid.UUID, version_id: uuid.UUID, issue_id: uuid.UU
                     ValidationIssue.check_name.not_in(("rendered_page", "schema", "reviewer_flag")))):
                 other.status, other.resolution, other.resolved_by = "resolved", body.action, ctx.user_id
                 other.resolved_at = func.now()
-        if i.check_name == "reviewer_flag":
-            # flags are carried across runs; mark every copy resolved
-            for other in s.scalars(select(ValidationIssue).where(ValidationIssue.version_id == v.id,
-                                                                  ValidationIssue.check_name == "reviewer_flag",
-                                                                  ValidationIssue.fid == i.fid,
-                                                                  ValidationIssue.status == "open")):
-                other.status, other.resolution, other.resolved_by = "resolved", body.action, ctx.user_id
         return {"status": "resolved", "revalidating": True, "version": version_json(v)}
 
 
@@ -1354,6 +1368,8 @@ def review_issues(report_id: uuid.UUID, version_id: uuid.UUID, body: ReviewBatch
         order = {d.issue_id: n for n, d in enumerate(body.items)}
         issues.sort(key=lambda i: order[i.id])
         try:
+            _answer_flags(s, ctx, v, {_flag_question(i): wanted[i.id].action for i in issues
+                                      if i.check_name == "reviewer_flag"})
             rebuild = apply_review_batch(s, ctx, v, [(i, wanted[i.id].action, wanted[i.id].value) for i in issues],
                                          body.note)
             for i in issues:
@@ -1371,15 +1387,6 @@ def review_issues(report_id: uuid.UUID, version_id: uuid.UUID, body: ReviewBatch
                         ValidationIssue.id.not_in(set(wanted)), ValidationIssue.check_name.not_in(NOT_BULK))):
                     other.status, other.resolution, other.resolved_by = "resolved", action_of[other.fid], ctx.user_id
                     other.resolved_at = func.now()
-            flagged = {i.fid for i in issues if i.check_name == "reviewer_flag"}
-            if flagged:
-                # flags are carried across runs: every copy is answered
-                for other in s.scalars(select(ValidationIssue).where(
-                        ValidationIssue.version_id == v.id, ValidationIssue.check_name == "reviewer_flag",
-                        ValidationIssue.status == "open", ValidationIssue.id.not_in(set(wanted)))):
-                    if other.fid in flagged:
-                        other.status, other.resolution, other.resolved_by = "resolved", "confirm", ctx.user_id
-                        other.resolved_at = func.now()
             job = apply_changes(s, ctx, v) if rebuild else None
         except ReportError as e:
             raise _err(e) from e

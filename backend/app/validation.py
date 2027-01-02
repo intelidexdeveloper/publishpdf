@@ -2067,10 +2067,11 @@ def merge_figure_duplicates(issues: list[Issue]) -> list[Issue]:
 def apply_reviews(issues: list[Issue], schema: dict) -> None:
     """A figure a person confirmed (at its current raw value) resolves that figure's
     issues from checks that compare against the PDF. Rendered-page and schema issues
-    are platform faults and can never be waived by a reviewer."""
+    are platform faults and can never be waived by a reviewer. A colleague's flag isn't a
+    check's finding: it stays open until it is answered itself, whatever else was decided."""
     acknowledged = schema.get("acknowledged", {})
     for i in issues:
-        if i.check in ("rendered_page", "schema"):
+        if i.check in ("rendered_page", "schema", "reviewer_flag"):
             continue
         if not i.fid:
             # (also as approved before the check said where on the page it is: the same finding)
