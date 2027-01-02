@@ -82,7 +82,12 @@ export function summary(e: AuditEntry): string {
   return e.target_type ? `${e.target_type.replace(/_/g, " ")}` : "";
 }
 
-const csvCell = (v: string) => (/[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+/** A cell a spreadsheet would run as a formula is written as text (backend/app/csv_safe.py does the same). */
+const asText = (v: string) => (/^\s*[=+\-@＝＋－＠]|^[\t\r\n]/.test(v) ? `'${v}` : v);
+const csvCell = (raw: string) => {
+  const v = asText(raw);
+  return /[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
+};
 
 /** The entries shown, as a CSV file's text. */
 export function toCsv(entries: AuditEntry[]): string {

@@ -868,6 +868,8 @@ def add_domain(body: DomainIn, ctx: Context = Depends(require("domain.manage")))
         host = domains.normalize_hostname(body.hostname)
     except domains.DomainError as e:
         raise HTTPException(400, str(e)) from e
+    if domain_jobs.owned_elsewhere(host, ctx.require_tenant()):
+        raise HTTPException(409, domains.FAILURES["taken"].format(h=host))
     try:
         with db.session(ctx) as s:
             if not plans.tenant_has(s, ctx.tenant_id, "custom_domain"):
@@ -880,8 +882,8 @@ def add_domain(body: DomainIn, ctx: Context = Depends(require("domain.manage")))
             audit.record(s, ctx, "domain.added", target_type="domain", target_id=d.id, after={"hostname": host})
             return _domain_json(d, s.get(Tenant, ctx.tenant_id).name)
     except IntegrityError as e:
-        raise HTTPException(409, f"{host} is already connected to another PublishPDF workspace. If it is yours, ask that "
-                                 "workspace to disconnect it, or contact support.") from e
+        # (before migration 0030 a hostname entered anywhere is taken; or this was asked twice at once)
+        raise HTTPException(409, domains.FAILURES["taken"].format(h=host)) from e
 
 
 @router.post("/domain/check")

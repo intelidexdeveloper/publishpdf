@@ -19,7 +19,9 @@ import hmac
 import json
 import logging
 import re
+import threading
 import time
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -57,8 +59,25 @@ class Site:
     searchable: bool = False
 
 
-_HOST_CACHE: dict[str, tuple[float, Site | None]] = {}
-_MANIFEST_CACHE: dict[object, tuple[float, dict]] = {}
+class _Recent(OrderedDict):
+    """What was looked up lately, by address: at most `most` entries, the oldest dropped first.
+    Anyone can ask for any made-up address, so it must not grow with them."""
+
+    def __init__(self, most: int) -> None:
+        super().__init__()
+        self._most, self._lock = most, threading.Lock()
+
+    def keep(self, key, value) -> None:
+        with self._lock:
+            self[key] = (time.monotonic(), value)
+            self.move_to_end(key)
+            while len(self) > self._most:
+                self.popitem(last=False)
+
+
+_HOST_CACHE = _Recent(5000)               # address -> (when, Site | None)
+_MANIFEST_CACHE = _Recent(300)            # workspace -> (when, its manifest: up to a few hundred kB each)
+_HOSTNAME = re.compile(r"(?=.{1,253}$)[a-z0-9_]([a-z0-9_-]{0,62})(\.[a-z0-9_]([a-z0-9_-]{0,62}))*$")
 TTL = 5.0
 
 
@@ -69,6 +88,8 @@ def _preview_regex() -> re.Pattern[str]:
 
 def resolve_host(host: str, *, for_tls: bool = False) -> Site | None:
     host = host.split(":")[0].lower().rstrip(".")
+    if not _HOSTNAME.match(host):             # (no site has such an address: nothing to look up or remember)
+        return None
     key = "tls:" + host if for_tls else host
     hit = _HOST_CACHE.get(key)
     if hit and time.monotonic() - hit[0] < TTL:
@@ -94,7 +115,7 @@ def resolve_host(host: str, *, for_tls: bool = False) -> Site | None:
                 t = s.get(Tenant, d.tenant_id)
                 if t is not None and t.status == "active":
                     site = Site(t.id, t.slug, f"https://{host}", False, None)
-    _HOST_CACHE[key] = (time.monotonic(), site)
+    _HOST_CACHE.keep(key, site)
     return site
 
 
@@ -107,7 +128,7 @@ def load_manifest(site: Site) -> dict | None:
         manifest = json.loads(storage.get(ctx, SITE_MANIFEST))
     except StorageError:
         manifest = None
-    _MANIFEST_CACHE[site.tenant_id] = (time.monotonic(), manifest)  # type: ignore[assignment]
+    _MANIFEST_CACHE.keep(site.tenant_id, manifest)
     return manifest
 
 
@@ -346,11 +367,16 @@ def _answer(request: Request, data: bytes, ctype: str, headers: dict) -> Respons
 
 @app.get("/internal/tls-ask")
 def tls_ask(domain: str, token: str = "") -> Response:
-    """Caddy on-demand TLS 'ask' hook: allow a certificate only for hosts we serve."""
-    cfg = get_settings()
-    if cfg.internal_api_token and token != cfg.internal_api_token:
+    """Caddy on-demand TLS 'ask' hook: allow a certificate only for hosts we serve. Only for whoever
+    has INTERNAL_API_TOKEN: with none set, for nobody."""
+    want = get_settings().internal_api_token
+    if not want:
+        log.error("INTERNAL_API_TOKEN isn't set: certificate requests are refused")
+    if not want or not hmac.compare_digest(token.encode(), want.encode()):
         return PlainTextResponse("forbidden", status_code=403)
-    clear_caches()
+    host = domain.split(":")[0].lower().rstrip(".")
+    for key in ("tls:" + host, host):                # (asked afresh for this address only)
+        _HOST_CACHE.pop(key, None)
     return PlainTextResponse("ok") if resolve_host(domain, for_tls=True) else PlainTextResponse("no", status_code=404)
 
 
@@ -375,7 +401,7 @@ def site_by_slug(slug: str) -> Site | None:
                         searchable=live is None and search.searchable_on_platform(s, t.id))
         elif t is None:
             site = _renamed_site(s, slug.lower())
-    _HOST_CACHE[key] = (time.monotonic(), site)
+    _HOST_CACHE.keep(key, site)
     return site
 
 

@@ -376,10 +376,11 @@ def history(ctx: Context, *, month: str | None = None, page: int = 1, page_size:
 
 def history_csv(ctx: Context, month: str | None = None) -> str:
     """Every request of one month, for a spreadsheet."""
-    import csv
     import io
+
+    from app import csv_safe
     out = io.StringIO()
-    w = csv.writer(out)
+    w = csv_safe.Writer(out)
     w.writerow(["time_utc", "report", "version", "feature", "provider", "model", "input_tokens",
                 "output_tokens", "usd", "credits", "succeeded"])
     page = 1
@@ -586,10 +587,11 @@ def request_log(ctx: Context, *, start, end, filters: dict[str, str | None], pag
 
 def request_log_csv(ctx: Context, *, start, end, filters: dict[str, str | None]) -> str:
     """The filtered requests of a range, for a spreadsheet."""
-    import csv
     import io
+
+    from app import csv_safe
     out = io.StringIO()
-    w = csv.writer(out)
+    w = csv_safe.Writer(out)
     w.writerow(["time_utc", "report", "version", "feature", "provider", "model", "input_tokens",
                 "output_tokens", "usd", "credits", "succeeded"])
     page = 1
@@ -605,12 +607,13 @@ def request_log_csv(ctx: Context, *, start, end, filters: dict[str, str | None])
 
 def usage_range_csv(ctx: Context, *, start, end, group: str = "feature") -> str:
     """Each day of a range split by feature, report or model, for a spreadsheet."""
-    import csv
     import io
+
+    from app import csv_safe
     u = usage_range(ctx, start=start, end=end, group=group)
     names = {g["key"]: g["label"] for g in u["groups"]}
     out = io.StringIO()
-    w = csv.writer(out)
+    w = csv_safe.Writer(out)
     w.writerow(["date_utc", group, "requests", "tokens", "usd", "credits"])
     for d in u["series"]:
         for k in names:

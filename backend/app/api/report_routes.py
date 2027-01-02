@@ -1497,20 +1497,57 @@ def resolve_comment(report_id: uuid.UUID, version_id: uuid.UUID, comment_id: uui
 # ------------------------------------------------------------------ preview
 
 
-PREVIEW_SYNC = """<script>(function(){var s=[].slice.call(document.querySelectorAll('[data-section]'));
-var P=[].slice.call(document.querySelectorAll('.leaf[id^="p"]'));
-function num(e){return +e.id.slice(1)}
-function cur(L){var b=null;L.forEach(function(e){if(e.getBoundingClientRect().top<120)b=e});return b||L[0]}
-var last=null;function tick(){var L=s.length?s:P,e=cur(L);if(!e||e===last)return;last=e;
-parent.postMessage(s.length?{ppdf:'section',id:e.getAttribute('data-section')}:{ppdf:'page',page:num(e)},'*')}
-addEventListener('scroll',tick,{passive:true});
-addEventListener('load',function(){if(P.length&&!s.length){var menu=[].slice.call(document.querySelectorAll('.edition-rail a')).map(function(a){return{label:a.textContent.trim(),page:+a.getAttribute('href').slice(2)}});
-parent.postMessage({ppdf:'edition',menu:menu,parts:P.map(num)},'*')}tick()});
-addEventListener('message',function(m){var d=m.data||{};if(d.ppdf==='goto'){var e=document.querySelector('[data-section="'+d.id+'"]');if(e)e.scrollIntoView()}
-if(d.ppdf==='gotoPage'){var t=P.filter(function(e){return num(e)>=d.page})[0]||P[P.length-1];if(t)t.scrollIntoView()}});
-document.addEventListener('click',function(ev){var a=ev.target.closest('[data-fig]');if(a)parent.postMessage({ppdf:'figure',id:a.getAttribute('data-fig')},'*')});
-if(parent!==window){var c=document.createElement('style');c.textContent='[data-fig]{cursor:pointer}[data-fig]:hover{outline:2px solid #3B82F6;outline-offset:1px}';document.head.appendChild(c)}
+# The dashboard shows the preview beside the PDF and keeps the two together (PreviewTab.tsx). A page's
+# web page marks where each PDF page starts (id="p14", in every look), so a place on either side is a
+# PDF page and how far down it: 14.25. This script says where the reader is ("at"), and goes where the
+# PDF is ("goto"). Only the side the reader last touched leads, so the two never push each other about.
+PREVIEW_SYNC = """<script>(function(){if(parent===window)return;
+var REF=120,lead=true,want=null,due=false,O=location.origin,S=[].slice;
+function marks(){var out=[],last=-1e9;
+S.call(document.querySelectorAll('[id^="p"]')).filter(function(e){return/^p\\d+$/.test(e.id)&&e.getClientRects().length})
+.map(function(e){return[+e.id.slice(1),e.getBoundingClientRect().top+scrollY]}).sort(function(a,b){return a[0]-b[0]})
+.forEach(function(m){if(m[1]>=last){out.push(m);last=m[1]}});return out}
+function height(){return document.documentElement.scrollHeight}
+function next(m,i){return m[i+1]||[m[i][0]+1,Math.max(height(),m[i][1]+1)]}
+function at(){var m=marks(),max=height()-innerHeight,y=scrollY+REF,i=0;if(!m.length)return null;
+if(max>2&&scrollY>=max-2)return m[m.length-1][0]+.999;if(y<m[0][1])return m[0][0];
+while(m[i+1]&&m[i+1][1]<=y)i++;var b=next(m,i);return m[i][0]+(b[0]-m[i][0])*Math.min(.999,(y-m[i][1])/(b[1]-m[i][1]))}
+function section(){var b=null;S.call(document.querySelectorAll('[data-section]')).forEach(function(e){if(!b||e.getBoundingClientRect().top<REF)b=e});
+return b&&b.getAttribute('data-section')}
+function say(load){due=false;if(lead||load)parent.postMessage({ppdf:'at',page:at(),section:section(),load:!!load},O)}
+function go(){var m=marks(),i=0;if(!m.length||want===null)return;while(m[i+1]&&m[i+1][0]<=want)i++;
+var b=next(m,i),f=Math.max(0,Math.min(1,(want-m[i][0])/(b[0]-m[i][0])));
+scrollTo({top:Math.max(0,m[i][1]+f*(b[1]-m[i][1])-REF),behavior:'instant'})}
+addEventListener('scroll',function(){if(lead&&!due){due=true;requestAnimationFrame(function(){say()})}},{passive:true});
+['wheel','touchstart','pointerdown','keydown'].forEach(function(n){addEventListener(n,function(){if(!lead){lead=true;want=null}
+parent.postMessage({ppdf:'lead'},O)},{passive:true,capture:true})});
+addEventListener('message',function(m){var d=m.data||{};if(m.source!==parent||m.origin!==O||d.ppdf!=='goto')return;lead=false;want=+d.page;go()});
+addEventListener('load',function(){say(true);if(window.ResizeObserver)new ResizeObserver(function(){if(!lead)go()}).observe(document.body)});
+document.addEventListener('click',function(ev){var a=ev.target.closest('[data-fig]');if(a)parent.postMessage({ppdf:'figure',id:a.getAttribute('data-fig')},O)});
+var c=document.createElement('style');c.textContent='[data-fig]{cursor:pointer}[data-fig]:hover{outline:2px solid #3B82F6;outline-offset:1px}';document.head.appendChild(c)
 })();</script>"""
+
+_PAGE_MARK = re.compile(r'\bid="p(\d+)"')
+
+
+@router.get("/{report_id}/versions/{version_id}/preview-pages")
+def preview_pages(report_id: uuid.UUID, version_id: uuid.UUID, ctx: Context = Depends(require("report.view"))) -> dict:
+    """Which file of the preview shows each PDF page (a long report is a web page per chapter), for
+    the PDF beside it to open the right one. `home`: the one the preview opens with."""
+    with db.session(ctx) as s:
+        v = _get_version(s, report_id, version_id)
+        if not v.bundle_key:
+            raise HTTPException(409, "The page hasn't been generated yet.")
+        bundle = v.bundle_key
+    files = [f for f in json.loads(storage.get(ctx, bundle + "_files.json")) if f.endswith(".html")]
+    home = min((f for f in files if f.endswith("/index.html")), key=len, default=None)
+    pages: dict[str, str] = {}
+    if len(files) > 1:
+        got = storage.get_many(ctx, [bundle + f for f in files])
+        for f in sorted(files, key=lambda f: (f != home, f)):
+            for n in _PAGE_MARK.findall(got[bundle + f].decode("utf-8", "replace")):
+                pages.setdefault(n, f)
+    return {"home": home, "pages": pages}
 
 
 @router.get("/{report_id}/versions/{version_id}/preview")

@@ -8,7 +8,6 @@ without re-rendering its content.
 
 from __future__ import annotations
 
-import csv
 import hashlib
 import html
 import io
@@ -22,6 +21,7 @@ from typing import Any
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
+from app import csv_safe
 from app.extraction import layout
 from app.render import pages as pages_mod
 from app.render import story
@@ -3542,7 +3542,7 @@ def figures_exports(schema: dict, base: str) -> tuple[str, str]:
         "figures": rows,
     }, ensure_ascii=False, indent=1)
     buf = io.StringIO()
-    w = csv.DictWriter(buf, fieldnames=CSV_FIELDS)
+    w = csv_safe.DictWriter(buf, fieldnames=CSV_FIELDS)
     w.writeheader()
     for r in rows:
         w.writerow({**r, "source_bbox": " ".join(str(x) for x in r["source_bbox"])})
