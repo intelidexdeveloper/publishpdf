@@ -102,10 +102,10 @@ def refund_failed_build(ctx: Context, version_id: uuid.UUID) -> float:
     is given back as one more ledger row with negative credits. The ledger stays append-only
     and the money (usd) stays as spent. Paid plans are charged for failed builds as before.
     Returns the credits given back. Never raises: a build that failed must still be marked so."""
-    from app import trial
+    from app import plans, trial
     try:
         with db.session(ctx) as s:
-            plan = s.scalar(text("SELECT plan FROM tenants WHERE id = :t"), {"t": ctx.require_tenant()})
+            plan = s.scalar(text(f"SELECT {plans.PLAN_NOW} FROM tenants t WHERE t.id = :t"), {"t": ctx.require_tenant()})
             if not trial.applies(plan):
                 return 0.0
             s.execute(text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": f"refund:{version_id}"})

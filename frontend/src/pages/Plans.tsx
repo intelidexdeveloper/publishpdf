@@ -39,7 +39,7 @@ export default function Plans() {
               )}
           </Section>
           <p className="muted small plans-foot">
-            Prices are in rupees and charged monthly; nothing renews by itself. All nine figure checks
+            Prices are in rupees and paid a month at a time. Only a plan started with the card you saved for the free trial renews by itself, until you cancel it. All nine figure checks
             are free on every plan. <a href="/pricing" target="_blank" rel="noreferrer">See the pricing page</a>.
           </p>
         </>

@@ -46,6 +46,8 @@ export interface PlanState {
   plan: string | null; plan_info: Plan | null; requested: string | null; requested_at: string | null;
   paid_through: string | null; cancelled_at: string | null; month_start: string; renews_on: string; credit_usd: number;
   reference_pages: number; build_credits: number; payments_ready: boolean;
+  /** The card saved for the free trial is charged for the next month (backend/app/card_trial.py). */
+  renews_itself?: boolean;
   allowance: { limit: number | null; used: number; remaining: number | null; balance: number; available: number | null };
   /** PDF pages this month (backend/app/page_meter.py): each PDF uses the pages it has. `added`: bought ones left. */
   pages?: { limit: number | null; used: number; remaining: number | null; added: number; available: number | null };
@@ -302,7 +304,7 @@ export function ChangePlanCard({ tenantId, data, isAdmin }: { tenantId: string; 
       {isAdmin && (
         <p className="pay-hint small">
           {!data.payments_ready ? PAY_OFF
-            : blockedWhy(data) ?? "Plans are paid one month at a time through Razorpay's secure checkout. Nothing renews by itself. Moving up starts straight away, with the unused days of your current month taken off the price; moving down starts when your paid month ends."}
+            : blockedWhy(data) ?? "Plans are paid one month at a time through Razorpay's secure checkout. " + (data.renews_itself ? "The card you saved for the free trial renews your plan each month until you cancel or pay for a plan here. " : "Nothing renews by itself. ") + "Moving up starts straight away, with the unused days of your current month taken off the price; moving down starts when your paid month ends."}
         </p>
       )}
       {msg && <p className="small" role="status" style={{ margin: "8px 0 0" }}>{msg}</p>}

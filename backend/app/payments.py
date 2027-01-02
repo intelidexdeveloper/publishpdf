@@ -18,8 +18,8 @@
    order.paid, payment.failed and refund.processed events, signed as X-Razorpay-Signature =
    HMAC-SHA256(raw body) keyed with the webhook secret. Captured / order paid and failed do the
    same as 2 and 3, so a payment still counts when the browser closed before the handler ran; a
-   full refund marks the payment 'refunded' and takes a pack's credits back (as many as are
-   left). Each event id is handled once, and each kind of event once per payment (or refund),
+   full refund marks the payment 'refunded' and takes back a pack's credits (as many as are
+   left) or the plan time it paid for. Each event id is handled once, and each kind of event once per payment (or refund),
    and every handler only moves a row forward under the order's row lock, so a repeated
    delivery, or the browser and the webhook arriving together, counts a payment once.
 5. reconcile: an order still waiting RAZORPAY_RECONCILE_AFTER_MINUTES after it was opened (or
@@ -253,7 +253,8 @@ def _prefill(tid: uuid.UUID, email: str | None) -> dict[str, str]:
 
 
 def _open_order(ctx: Context, *, kind: str, plan_key: str | None, amount: int, credits: int,
-                notes: dict[str, str], description: str, email: str | None) -> dict[str, Any]:
+                notes: dict[str, str], description: str, email: str | None,
+                terms: dict[str, Any] | None = None) -> dict[str, Any]:
     key_id, _ = _keys()
     _api_url()
     tid = ctx.require_tenant()
@@ -281,7 +282,8 @@ def _open_order(ctx: Context, *, kind: str, plan_key: str | None, amount: int, c
         audit.record(s, system_context(), "tenant.payment_order_created", tenant_id=tid, actor_user_id=ctx.user_id,
                      target_type="payment", target_id=order_id,
                      after={"kind": kind, "plan": plan_key, "credits": credits, "amount_paise": amount, "currency": "INR",
-                            "receipt": receipt, "key_mode": "live" if key_id.startswith("rzp_live_") else "test"})
+                            "receipt": receipt, "key_mode": "live" if key_id.startswith("rzp_live_") else "test",
+                            **(terms or {})})
     out = {"key_id": key_id, "order_id": order_id, "amount": amount, "currency": "INR", "kind": kind,
            "name": MERCHANT_NAME, "description": description, "prefill": _prefill(tid, email)}
     if plan_key:
@@ -305,15 +307,14 @@ MIN_ORDER_PAISE = 100                     # Razorpay's smallest INR order (₹1)
 
 
 def _current_period(s, tid) -> Any:
-    """The workspace's plan, its paid month (with what was paid for it) and any booked switch."""
+    """The workspace's plan, its paid time (with what was paid for the part not yet used) and any booked switch."""
     return s.execute(text("""
         SELECT t.plan, t.plan_paid_through, t.plan_next, t.plan_next_paid_through, now() AS now,
-               p.amount_paise AS paid_paise, p.period_start
+               coalesce((SELECT sum(amount_paise * least(1, extract(epoch FROM period_end - now())
+                                                            / nullif(extract(epoch FROM period_end - period_start), 0)))
+                         FROM payments WHERE tenant_id = t.id AND kind = 'plan' AND status = 'paid' AND plan = t.plan
+                              AND period_end > now() AND period_end <= t.plan_paid_through), 0) AS unused_paise
         FROM tenants t
-        LEFT JOIN LATERAL (SELECT amount_paise, period_start FROM payments
-                           WHERE tenant_id = t.id AND kind = 'plan' AND status = 'paid' AND plan = t.plan
-                                 AND period_end = t.plan_paid_through
-                           ORDER BY paid_at DESC LIMIT 1) p ON true
         WHERE t.id = :t"""), {"t": tid}).one()
 
 
@@ -338,11 +339,7 @@ def plan_quote(s, tid, plan_key: str) -> dict[str, Any] | None:
         return {**out, "action": "renew", "starts_at": row.plan_paid_through.isoformat()}
     current_price = plans.price_inr(row.plan) or 0
     if (plans.price_inr(plan_key) or 0) > current_price:
-        credit = 0
-        if row.paid_paise and row.period_start:
-            total = (row.plan_paid_through - row.period_start).total_seconds()
-            left = (row.plan_paid_through - row.now).total_seconds()
-            credit = int(row.paid_paise * max(0.0, min(1.0, left / total))) if total > 0 else 0
+        credit = int(row.unused_paise)
         return {**out, "action": "upgrade", "credit_paise": credit, "amount_paise": max(MIN_ORDER_PAISE, price - credit)}
     return {**out, "action": "downgrade", "starts_at": row.plan_paid_through.isoformat()}
 
@@ -357,6 +354,7 @@ def create_order(ctx: Context, plan_key: str, *, email: str | None = None) -> di
     _keys()
     with db.session(ctx) as s:
         quote = plan_quote(s, ctx.require_tenant(), plan_key)
+        until = _current_period(s, ctx.require_tenant()).plan_paid_through
     assert quote is not None
     if quote["blocked"]:
         raise PaymentError(quote["blocked"], 409)
@@ -366,7 +364,10 @@ def create_order(ctx: Context, plan_key: str, *, email: str | None = None) -> di
     return _open_order(ctx, kind="plan", plan_key=plan_key, amount=quote["amount_paise"], credits=plan["credits"],
                        notes={"plan": plan_key, "months": "1", "switch": quote["action"],
                               "credit_paise": str(quote["credit_paise"])},
-                       description=description, email=email)
+                       description=description, email=email,
+                       # What the price was made of, for when it is paid (_plan_time).
+                       terms={"price_paise": plans.price_paise(plan_key), "credit_paise": quote["credit_paise"],
+                              "credit_until": until.isoformat() if until and quote["credit_paise"] else None})
 
 
 def pack_title(credits: int) -> str:
@@ -398,6 +399,18 @@ _ROW = """SELECT id, tenant_id, kind, plan, amount_paise, currency, credits, sta
                  razorpay_payment_id
           FROM payments WHERE razorpay_order_id = :o"""
 _ROW_BY_PAYMENT = _ROW.replace("WHERE razorpay_order_id = :o", "WHERE razorpay_payment_id = :p")
+
+
+def locked(s, sql: str, params: dict[str, Any]) -> Any:
+    """The row `sql` finds, locked, its workspace first: everything that counts, refunds or moves paid
+    time locks in this order, so two events about one workspace wait for each other (and never in a ring)."""
+    tid = s.scalar(text(f"SELECT tenant_id FROM ({sql}) r"), params)
+    if tid is None:
+        return None
+    s.execute(text("SELECT 1 FROM tenants WHERE id = :t FOR UPDATE"), {"t": tid})
+    return s.execute(text(sql + " FOR UPDATE"), params).first()
+
+
 # A payment that has been counted: paid, or paid and then refunded.
 _COUNTED = ("paid", "refunded")
 
@@ -440,67 +453,171 @@ def _mark_paid(s, row, payment_id: str, actor: uuid.UUID | None, *, via: str,
             s.execute(text("UPDATE payments SET method = coalesce(method, :m) WHERE id = :id"), {"m": method, "id": row.id})
         return {"counted": False}
     if row.kind == "credits":
+        _own_payment_id(s, row, payment_id)
         s.execute(text("""UPDATE payments SET status = 'paid', razorpay_payment_id = :pid, error_description = NULL,
                                               method = coalesce(:m, method), paid_at = now(), updated_at = now()
                           WHERE id = :id"""),
                   {"pid": payment_id, "m": method, "id": row.id})
         _add_credits(s, row, actor, payment_id, via)
         return {"counted": True}
-    # Another month of the plan it is already on follows the paid month, and so does a cheaper
-    # plan bought while a paid month runs (booked as the next plan); any other plan starts now.
-    cur = s.execute(text("SELECT plan, plan_paid_through, now() AS now FROM tenants WHERE id = :t FOR UPDATE"),
-                    {"t": row.tenant_id}).one()
+    return _count_plan(s, row, payment_id, actor, via=via, method=method)
+
+
+# An order's upgrade credit is honoured as it was quoted when the order is paid within this long;
+# later, what is still unused then is what counts.
+QUOTE_KEPT = timedelta(hours=24)
+
+
+def _own_payment_id(s, row, payment_id: str) -> None:
+    """Razorpay says this payment is this order's. Another order that only claimed it (reported by a
+    browser, before those were checked) lets it go: the id is unique, and would refuse the real one."""
+    s.execute(text("""UPDATE payments SET razorpay_payment_id = NULL WHERE razorpay_payment_id = :p AND id <> :id
+                      AND status NOT IN ('paid', 'refunded')"""), {"p": payment_id, "id": row.id})
+
+
+def _terms(s, row) -> tuple[int, int, str | None, datetime | None]:
+    """(the plan's price when the order opened, the credit taken off it, the paid time that credit was
+    for, when it opened), as its audit entry says; for an older order, from today's price."""
+    got = s.execute(text("""SELECT after, at FROM audit_log WHERE tenant_id = :t AND target_id = :o
+                            AND action = 'tenant.payment_order_created' ORDER BY id DESC LIMIT 1"""),
+                    {"t": row.tenant_id, "o": row.razorpay_order_id}).first()
+    after = got.after if got else {}
+    if after.get("price_paise"):
+        return int(after["price_paise"]), int(after.get("credit_paise") or 0), after.get("credit_until"), got.at
+    price = max(plans.price_paise(row.plan), row.amount_paise) if got and plans.price_inr(row.plan) else row.amount_paise
+    return price, price - row.amount_paise, None, got.at if got else None
+
+
+def _count_plan(s, row, payment_id: str, actor: uuid.UUID | None, *, via: str, method: str | None) -> dict[str, Any]:
+    """A paid plan order becomes time on the plan: a month for its full price. An order priced with an
+    upgrade credit gets its month only while that credit is still there; paid after something else
+    used it (several upgrade orders opened together), it gets the time its own money buys. Time
+    already paid for is never lost:
+    - the plan it is on: the new time follows the paid time, and a booked plan moves along after it;
+    - a cheaper plan while a paid month runs: booked after it, or added to what is booked;
+    - any other plan: starts now, what was unused of the old one going towards it."""
+    tid = row.tenant_id
+    plans.lapse(s, tid)
+    cur = _current_period(s, tid)
+    price, credit, credit_until, opened = _terms(s, row)
     running = cur.plan_paid_through is not None and cur.plan_paid_through > cur.now
-    if (running and cur.plan != row.plan and plans.payable(cur.plan or "")
-            and (plans.price_inr(row.plan) or 0) <= (plans.price_inr(cur.plan) or 0)):
-        return _book_switch(s, row, payment_id, actor, via=via, method=method, starts=cur.plan_paid_through,
-                            current=cur.plan)
-    paid = s.execute(text("""
-        WITH t AS (SELECT plan, plan_paid_through FROM tenants WHERE id = :t),
-             p AS (SELECT CASE WHEN t.plan = :plan AND t.plan_paid_through > now() THEN t.plan_paid_through
-                               ELSE now() END AS start FROM t)
-        UPDATE payments SET status = 'paid', razorpay_payment_id = :pid, error_description = NULL,
-                            method = coalesce(:m, payments.method), paid_at = now(), updated_at = now(),
-                            period_start = p.start, period_end = p.start + interval '1 month'
-        FROM p WHERE payments.id = :id
-        RETURNING payments.period_end"""), {"t": row.tenant_id, "plan": row.plan, "pid": payment_id, "m": method,
-                                            "id": row.id}).one()
-    before = s.execute(text("SELECT plan, ai_monthly_credit_limit AS lim, plan_cancelled_at FROM tenants WHERE id = :t"),
-                       {"t": row.tenant_id}).one()
-    # Paying again keeps the plan going: a cancellation made before this payment no longer applies.
+    used = 0
+    if running and cur.plan == row.plan:
+        kind, start, months = "renew", cur.plan_paid_through, row.amount_paise / price
+    elif (running and plans.payable(cur.plan or "")
+          and (plans.price_inr(row.plan) or 0) <= (plans.price_inr(cur.plan) or 0)):
+        kind, start, months = "book", cur.plan_paid_through, row.amount_paise / price
+        if cur.plan_next and cur.plan_next_paid_through:
+            start = cur.plan_next_paid_through
+            if cur.plan_next != row.plan:               # (one plan is booked at a time: its time, for this money)
+                months = row.amount_paise / plans.price_paise(cur.plan_next)
+    else:
+        kind, start = "start", cur.now
+        if running and plans.payable(cur.plan or ""):
+            used = int(cur.unused_paise)
+            if (credit and opened and cur.now - opened < QUOTE_KEPT
+                    and (credit_until is None or credit_until == cur.plan_paid_through.isoformat())):
+                used = max(used, credit)
+        months = (row.amount_paise + used) / price
+    _own_payment_id(s, row, payment_id)
+    end = s.execute(text("""UPDATE payments SET status = 'paid', razorpay_payment_id = :pid, error_description = NULL,
+                                               method = coalesce(:m, method), paid_at = now(), updated_at = now(),
+                                               period_start = :start,
+                                               period_end = CAST(:start AS timestamptz) + interval '1 month' * CAST(:n AS float8)
+                            WHERE id = :id RETURNING period_end"""),
+                    {"pid": payment_id, "m": method, "start": start, "n": months, "id": row.id}).scalar_one()
+    before = s.execute(text("SELECT plan, ai_monthly_credit_limit AS lim, plan_cancelled_at FROM tenants WHERE id = :t"), {"t": tid}).one()
+    base = {"amount_paise": row.amount_paise, "payment_id": payment_id, "paid_through": end.isoformat(), "via": via,
+            **({"months": round(months, 4)} if months != 1 else {})}
+    if kind == "book":
+        s.execute(text("""UPDATE tenants SET plan_next = coalesce(plan_next, :plan), plan_next_paid_through = :end,
+                                             plan_cancelled_at = NULL, plan_requested = NULL, plan_requested_at = NULL
+                          WHERE id = :t"""), {"plan": row.plan, "end": end, "t": tid})
+        audit.record(s, system_context(), "tenant.plan_switch_booked", tenant_id=tid, actor_user_id=actor,
+                     target_type="payment", target_id=row.razorpay_order_id,
+                     before={"plan": cur.plan, "paid_through": cur.plan_paid_through.isoformat()},
+                     after={"plan": row.plan, "starts_at": start.isoformat(), **base})
+        return {"counted": True}
+    if running:
+        if kind == "start":
+            close_periods(tid, s, keep=row.id, until=cur.plan_paid_through)
+        _move_later(s, tid, cur.plan_paid_through, end - cur.plan_paid_through, keep=row.id)
+    # Paying again keeps the plan going: a cancellation made before this payment no longer applies
+    # (unless nobody paid: a saved card charged once more after the cancellation).
+    withdrawn = before.plan_cancelled_at is not None and via != "subscription"
     s.execute(text("""UPDATE tenants SET plan = :plan, ai_monthly_credit_limit = :lim, plan_paid_through = :end,
-                                         plan_requested = NULL, plan_requested_at = NULL, plan_cancelled_at = NULL,
-                                         plan_next = NULL, plan_next_paid_through = NULL
-                      WHERE id = :t"""),
-              {"plan": row.plan, "lim": row.credits, "end": paid.period_end, "t": row.tenant_id})
-    after = {"plan": row.plan, "monthly_credits": row.credits, "amount_paise": row.amount_paise,
-             "payment_id": payment_id, "paid_through": paid.period_end.isoformat(), "via": via}
-    if before.plan_cancelled_at is not None:
-        after["cancellation_withdrawn"] = True
-    audit.record(s, system_context(), "tenant.plan_paid", tenant_id=row.tenant_id, actor_user_id=actor,
+                                         plan_requested = NULL, plan_requested_at = NULL,
+                                         plan_cancelled_at = CASE WHEN :w THEN NULL ELSE plan_cancelled_at END
+                      WHERE id = :t"""), {"plan": row.plan, "lim": row.credits, "end": end, "w": withdrawn, "t": tid})
+    audit.record(s, system_context(), "tenant.plan_paid", tenant_id=tid, actor_user_id=actor,
                  target_type="payment", target_id=row.razorpay_order_id,
-                 before={"plan": before.plan, "monthly_credits": before.lim}, after=after)
+                 before={"plan": before.plan, "monthly_credits": before.lim},
+                 after={"plan": row.plan, "monthly_credits": row.credits, **base,
+                        **({"credit_used_paise": used} if used else {}), **({"cancellation_withdrawn": True} if withdrawn else {})})
     return {"counted": True}
 
 
-def _book_switch(s, row, payment_id: str, actor: uuid.UUID | None, *, via: str, method: str | None,
-                 starts: datetime, current: str | None) -> dict[str, Any]:
-    """A cheaper plan paid for while a paid month runs: its month starts when the current one
-    ends (app.plans.lapse_if_due makes the move). The current plan and its credits stay as they are."""
-    paid = s.execute(text("""UPDATE payments SET status = 'paid', razorpay_payment_id = :pid, error_description = NULL,
-                                                method = coalesce(:m, method), paid_at = now(), updated_at = now(),
-                                                period_start = :start, period_end = CAST(:start AS timestamptz) + interval '1 month'
-                             WHERE id = :id RETURNING period_end"""),
-                     {"pid": payment_id, "m": method, "start": starts, "id": row.id}).one()
-    s.execute(text("""UPDATE tenants SET plan_next = :plan, plan_next_paid_through = :end, plan_cancelled_at = NULL,
-                                         plan_requested = NULL, plan_requested_at = NULL WHERE id = :t"""),
-              {"plan": row.plan, "end": paid.period_end, "t": row.tenant_id})
-    audit.record(s, system_context(), "tenant.plan_switch_booked", tenant_id=row.tenant_id, actor_user_id=actor,
-                 target_type="payment", target_id=row.razorpay_order_id,
-                 before={"plan": current, "paid_through": starts.isoformat()},
-                 after={"plan": row.plan, "starts_at": starts.isoformat(), "paid_through": paid.period_end.isoformat(),
-                        "amount_paise": row.amount_paise, "payment_id": payment_id, "via": via})
-    return {"counted": True}
+def close_periods(tid: uuid.UUID, s=None, *, keep: int | None = None, until: datetime | None = None) -> None:
+    """The workspace's paid time ends now (used towards another plan, or an admin set its plan), so
+    it is never counted as unused again. `until`: only time up to there (not a booked plan's)."""
+    if s is None:
+        with db.session(system_context()) as own:
+            close_periods(tid, own)
+        return
+    s.execute(text("""UPDATE payments SET period_start = least(period_start, now()), period_end = now(), updated_at = now()
+                      WHERE tenant_id = :t AND kind = 'plan' AND status = 'paid' AND period_end > now()
+                        AND id IS DISTINCT FROM CAST(:k AS bigint)
+                        AND (CAST(:u AS timestamptz) IS NULL OR period_end <= :u)"""), {"t": tid, "k": keep, "u": until})
+
+
+def _move_later(s, tid: uuid.UUID, after: datetime, by: timedelta, *, keep: int) -> None:
+    """Paid time that starts at or after `after` (a booked plan, later renewals) moves by `by`."""
+    s.execute(text("""UPDATE payments SET period_start = period_start + :by, period_end = period_end + :by
+                      WHERE tenant_id = :t AND kind = 'plan' AND status = 'paid' AND period_start >= :a AND id <> :k"""),
+              {"t": tid, "a": after, "by": by, "k": keep})
+    s.execute(text("UPDATE tenants SET plan_next_paid_through = plan_next_paid_through + :by WHERE id = :t"), {"t": tid, "by": by})
+
+
+def _take_back_plan(s, row) -> dict[str, Any]:
+    """A refunded plan payment: the time it paid for that is still to come is taken off, now. What
+    was paid for separately (other months, a booked plan) moves up to follow. An upgrade that is
+    refunded gives back the time on the old plan that had gone towards it."""
+    tid = row.tenant_id
+    plans.lapse(s, tid)
+    p = s.execute(text("""SELECT period_end, period_end - greatest(period_start, now()) AS left, period_end > now() AS runs
+                          FROM payments WHERE id = :id"""), {"id": row.id}).one()
+    t = s.execute(text("SELECT plan, plan_paid_through, plan_next_paid_through FROM tenants WHERE id = :t"), {"t": tid}).one()
+    if not p.runs or t.plan_paid_through is None:       # used up already, or an admin set the plan since
+        return {}
+    s.execute(text("UPDATE payments SET period_start = least(period_start, now()), period_end = now() WHERE id = :id"), {"id": row.id})
+    if p.period_end <= t.plan_paid_through:
+        s.execute(text("UPDATE tenants SET plan_paid_through = plan_paid_through - :by WHERE id = :t"), {"t": tid, "by": p.left})
+    elif t.plan_next_paid_through is None or p.period_end > t.plan_next_paid_through:
+        return {}
+    _move_later(s, tid, p.period_end, -p.left, keep=row.id)
+    s.execute(text("""UPDATE tenants SET plan_next = NULL, plan_next_paid_through = NULL
+                      WHERE id = :t AND plan_next_paid_through <= plan_paid_through"""), {"t": tid})
+    plans.lapse(s, tid)
+    was = s.execute(text("""SELECT before ->> 'plan' AS plan, CAST(after ->> 'credit_used_paise' AS bigint) AS credit FROM audit_log
+                            WHERE tenant_id = :t AND target_id = :o AND action = 'tenant.plan_paid' ORDER BY id DESC LIMIT 1"""),
+                    {"t": tid, "o": row.razorpay_order_id}).first()
+    now = s.execute(text("SELECT plan, plan_paid_through FROM tenants WHERE id = :t"), {"t": tid}).one()
+    if was and was.credit and plans.payable(was.plan or "") and plans.price_inr(was.plan) and now.plan_paid_through is None:
+        s.execute(text("""UPDATE tenants SET plan = :p, ai_monthly_credit_limit = :lim,
+                                             plan_paid_through = now() + interval '1 month' * CAST(:n AS float8) WHERE id = :t"""),
+                  {"p": was.plan, "lim": plans.allowance_for(was.plan), "n": was.credit / plans.price_paise(was.plan), "t": tid})
+    now = s.execute(text("SELECT plan, plan_paid_through FROM tenants WHERE id = :t"), {"t": tid}).one()
+    return {"plan_was": t.plan, "plan": now.plan, "paid_through": now.plan_paid_through.isoformat() if now.plan_paid_through else None}
+
+
+@jobs.periodic(60)
+def end_paid_months_due() -> int:
+    """Paid months that are over end on time, whether or not anyone opens a page that checks."""
+    with db.session(system_context()) as s:
+        due = s.scalars(text("SELECT id FROM tenants WHERE plan_paid_through <= now() LIMIT 500")).all()
+    for tid in due:
+        plans.lapse_if_due(tid)
+    return len(due)
 
 
 def verify(ctx: Context, order_id: str, payment_id: str, signature: str) -> dict[str, Any]:
@@ -509,7 +626,7 @@ def verify(ctx: Context, order_id: str, payment_id: str, signature: str) -> dict
     _, secret = _keys()
     tid = ctx.require_tenant()
     with db.session(system_context()) as s:
-        row = s.execute(text(_ROW + " AND tenant_id = :t FOR UPDATE"), {"o": order_id, "t": tid}).first()
+        row = locked(s, _ROW + " AND tenant_id = :t", {"o": order_id, "t": tid})
         if row is None:
             raise PaymentError("We couldn't find that payment.", 404)
         ok = signature_ok(order_id, payment_id, signature, secret)
@@ -548,9 +665,11 @@ def _note_method(order_id: str, payment_id: str) -> None:
 
 
 def _mark_failed(s, row, payment_id: str | None, description: str | None, actor: uuid.UUID | None, *, via: str,
-                 method: str | None = None) -> bool:
+                 method: str | None = None, reported: str | None = None) -> bool:
     if row.status in _COUNTED:
         return False
+    if payment_id:
+        _own_payment_id(s, row, payment_id)
     desc = (description or "").strip()[:500] or "The payment didn't go through."
     s.execute(text("""UPDATE payments SET status = 'failed', error_description = :d, updated_at = now(),
                                           razorpay_payment_id = coalesce(:pid, razorpay_payment_id),
@@ -559,7 +678,8 @@ def _mark_failed(s, row, payment_id: str | None, description: str | None, actor:
     audit.record(s, system_context(), "tenant.payment_failed", tenant_id=row.tenant_id, actor_user_id=actor,
                  target_type="payment", target_id=row.razorpay_order_id,
                  after={"kind": row.kind, "plan": row.plan, "credits": row.credits, "amount_paise": row.amount_paise,
-                        "reason": desc, "payment_id": payment_id, "via": via})
+                        "reason": desc, "payment_id": payment_id, "via": via,
+                        **({"reported_payment_id": reported} if reported else {})})
     return True
 
 
@@ -567,10 +687,12 @@ def record_failure(ctx: Context, order_id: str, payment_id: str | None, descript
     """Checkout's payment.failed: keep Razorpay's reason. A paid order stays paid."""
     tid = ctx.require_tenant()
     with db.session(system_context()) as s:
-        row = s.execute(text(_ROW + " AND tenant_id = :t FOR UPDATE"), {"o": order_id, "t": tid}).first()
+        row = locked(s, _ROW + " AND tenant_id = :t", {"o": order_id, "t": tid})
         if row is None:
             raise PaymentError("We couldn't find that payment.", 404)
-        _mark_failed(s, row, payment_id, description, ctx.user_id, via="checkout")
+        # The browser's word, unsigned: the payment id it reports is noted, but only Razorpay
+        # (webhook, reconciliation) says which payment an order has.
+        _mark_failed(s, row, None, description, ctx.user_id, via="checkout", reported=payment_id)
     return payment(ctx, order_id)
 
 
@@ -579,7 +701,7 @@ def record_closed(ctx: Context, order_id: str) -> dict[str, Any]:
     changes; if Razorpay captures a payment for it after all, it is counted then."""
     tid = ctx.require_tenant()
     with db.session(system_context()) as s:
-        row = s.execute(text(_ROW + " AND tenant_id = :t FOR UPDATE"), {"o": order_id, "t": tid}).first()
+        row = locked(s, _ROW + " AND tenant_id = :t", {"o": order_id, "t": tid})
         if row is None:
             raise PaymentError("We couldn't find that payment.", 404)
         if row.status == "created":
@@ -594,12 +716,24 @@ def record_closed(ctx: Context, order_id: str) -> dict[str, Any]:
 # ------------------------------------------------------------------ 4. webhook
 
 
+def _refunded_row(s, payment_id: str, order_id: str | None) -> Any:
+    """The order a refunded payment belongs to: by the payment, else (refunded before its capture was
+    counted) by the order, so that the capture, arriving later, isn't counted after all."""
+    row = locked(s, _ROW_BY_PAYMENT, {"p": payment_id})
+    if row is None and order_id:
+        row = locked(s, _ROW, {"o": order_id})
+        if row is not None and row.status in _COUNTED:        # (a second payment on a counted order)
+            return None
+    return row
+
+
 def _mark_refunded(s, row, refund: dict[str, Any], payment_entity: dict[str, Any]) -> bool:
     """refund.processed: once the whole amount is back with the payer the payment is 'refunded';
-    a pack's credits come off the balance (as many as are still there). A part refund is only
+    a pack's credits come off the balance (as many as are still there), and a plan loses the time
+    it paid for (_take_back_plan). A part refund is only
     noted in the audit log. Each refund id counts once."""
     refund_id = str(refund.get("id") or "")
-    if row.status != "paid" or not refund_id.startswith("rfnd_"):
+    if row.status == "refunded" or not refund_id.startswith("rfnd_"):
         return False
     refunded = payment_entity.get("amount_refunded", refund.get("amount"))
     if not isinstance(refunded, int) or refunded < row.amount_paise:
@@ -611,7 +745,13 @@ def _mark_refunded(s, row, refund: dict[str, Any], payment_entity: dict[str, Any
                       WHERE id = :id"""), {"r": refund_id, "id": row.id})
     after: dict[str, Any] = {"kind": row.kind, "refund_id": refund_id, "amount_paise": row.amount_paise,
                              "payment_id": row.razorpay_payment_id}
-    if row.kind == "credits":
+    if row.status != "paid":
+        s.execute(text("UPDATE payments SET razorpay_payment_id = coalesce(razorpay_payment_id, :p) WHERE id = :id"),
+                  {"p": refund.get("payment_id") or payment_entity.get("id"), "id": row.id})
+        after["was"] = row.status                    # (nothing had been given for it)
+    elif row.kind == "plan":
+        after.update(_take_back_plan(s, row))
+    if row.kind == "credits" and row.status == "paid":
         took = s.execute(text("""WITH t AS (SELECT credit_balance AS bal FROM tenants WHERE id = :t FOR UPDATE)
                                  UPDATE tenants SET credit_balance = greatest(0, t.bal - :c) FROM t WHERE tenants.id = :t
                                  RETURNING t.bal - tenants.credit_balance AS took, tenants.credit_balance AS bal"""),
@@ -726,9 +866,9 @@ def handle_webhook(raw_body: bytes, signature: str | None, event_id: str | None 
         # Every event about one order waits for the order's row lock, so deliveries about the same
         # payment are handled one after another and each sees what the one before it did.
         if kind == "refund.processed":
-            row = s.execute(text(_ROW_BY_PAYMENT + " FOR UPDATE"), {"p": pid}).first() if pid else None
+            row = _refunded_row(s, pid, order_id) if pid else None
         else:
-            row = s.execute(text(_ROW + " FOR UPDATE"), {"o": order_id}).first() if order_id else None
+            row = locked(s, _ROW, {"o": order_id}) if order_id else None
         if row is None:
             return {"ok": True, "handled": False, **({"duplicate": True} if first is None else {})}
         method = _method(entity.get("method"))
@@ -757,7 +897,18 @@ def handle_webhook(raw_body: bytes, signature: str | None, event_id: str | None 
                             **({"refund_id": object_id} if kind == "refund.processed" else {})})
     if outcome == "counted" and row.kind == "plan":
         _end_subscription_for(row)
+    if outcome == "refund recorded" and row.kind == "plan":
+        _stop_refunded_subscription(row)
     return {"ok": True, "handled": handled, "outcome": outcome, **({"duplicate": True} if outcome == "duplicate" else {})}
+
+
+def _stop_refunded_subscription(row) -> None:
+    """A month charged to a saved card was refunded in full: the card isn't charged for another."""
+    from app import card_trial
+    with db.session(system_context()) as s:
+        full = s.execute(text("SELECT status, razorpay_subscription_id AS sid FROM payments WHERE id = :id"), {"id": row.id}).one()
+    if full.sid and full.status == "refunded":
+        card_trial.stop_renewal(row.tenant_id)
 
 
 def _end_subscription_for(row) -> None:
@@ -798,6 +949,8 @@ def _subscription_webhook(kind: str, payload: dict[str, Any], event_id: str | No
         audit.record(s, system_context(), "tenant.subscription_webhook", tenant_id=row.tenant_id, target_type="subscription",
                      target_id=row.razorpay_subscription_id,
                      after={"event": kind, "event_id": eid, "payment_id": pay, "outcome": outcome})
+    if outcome == "card saved":
+        card_trial.cancel_others(row.tenant_id, row.razorpay_subscription_id)
     return {"ok": True, "handled": handled, "outcome": outcome}
 
 
@@ -817,7 +970,7 @@ def _settle(order_id: str, items: list[dict[str, Any]]) -> str | None:
     in_flight = any(p.get("status") in ("created", "authorized") for p in items)
     failed = sorted((p for p in items if p.get("status") == "failed"), key=lambda p: p.get("created_at") or 0)
     with db.session(system_context()) as s:
-        row = s.execute(text(_ROW + " FOR UPDATE"), {"o": order_id}).first()
+        row = locked(s, _ROW, {"o": order_id})
         if row is None or row.status in _COUNTED:
             return None
         before = row.status

@@ -15,13 +15,13 @@ const FAQS: [string, string][] = [
   ["How are pages counted?", "Every page of a PDF you upload counts as one: a 50-page PDF uses 50 of your plan's pages. Changing its design, building it again or a build that fails doesn't use any."],
   ["What are AI credits?", "They pay for the AI that reads your PDF and builds its page. A light, picture-led page uses less and a page of dense tables uses more; a typical page uses about one. Every upload shows an estimate before anything runs, and the figure checks are free. A new PDF needs both pages and credits left."],
   ["Can I share the page with anyone?", "Yes. Every published PDF gets its own link that opens in any browser, on phones too, with nothing to download. On a paid plan it lives on your own domain; the trial publishes to a preview site."],
-  ["What happens when the free trial ends?", `After ${TRIAL.days} days, or when you need more than the trial allows, PublishPDF asks you to choose a plan. Pages you published stay online; new uploads need a plan.`],
+  ["What happens when the free trial ends?", `After ${TRIAL.days} days, or when you need more than the trial allows, PublishPDF asks you to choose a plan. If you saved a card to start the trial, the Starter plan begins when it ends and is charged monthly to that card, unless you cancel first. Pages you published stay online; new uploads need a plan.`],
   ["Why are some pages blurred on the trial?", `The trial converts the first ${TRIAL.pages} pages of each PDF. Later pages are shown blurred on the web page and in the PDF, so you can see how the whole PDF would look. Any paid plan converts every page.`],
   ["Do unused pages and credits carry over?", "A plan's pages and AI credits start again each month. The ones you add with a top-up don't expire and are used after the month's run out."],
   ["Do published pages stay online?", "Yes. Pages you published stay online, also after a trial ends, and the link stays the same when you publish a new version."],
   ["Is anything added at checkout?", "No. Prices are in US dollars, and customers in India pay the rupee price shown under each plan. The price shown is the price you pay: no tax or fee is added at checkout."],
   ["How does yearly billing work?", `A yearly plan is billed once a year at the price of ${YEAR_BILLED_MONTHS} months, so two months are free. You get the same pages and AI credits each month as on the monthly plan.`],
-  ["Can I cancel?", "Yes. Nothing renews without your say. Cancel any time and the plan runs until the end of the month or year you paid for."],
+  ["Can I cancel?", "Yes, any time. Cancel during the free trial and the card you saved is never charged; cancel a plan and it runs until the end of the month or year you paid for, with nothing charged after that."],
 ];
 
 /** The billing switch: a pill that slides to the period chosen. Before the page runs in a browser

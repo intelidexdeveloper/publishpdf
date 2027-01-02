@@ -95,6 +95,12 @@ def state(s, tid) -> dict[str, Any] | None:
             "cancelled": row.status in ("cancelled", "completed", "halted")}
 
 
+def renews(s, tid) -> bool:
+    """A saved card will be charged for the plan's next month."""
+    return bool(s.scalar(text("""SELECT EXISTS (SELECT 1 FROM subscriptions WHERE tenant_id = :t AND cancelled_at IS NULL
+                                 AND status IN ('authenticated', 'active', 'pending'))"""), {"t": tid}))
+
+
 def needed(s, tid) -> bool:
     st = state(s, tid)
     return bool(st and st["needed"])
@@ -222,11 +228,31 @@ def verify(ctx: Context, payment_id: str, subscription_id: str, signature: str) 
             audit.record(s, system_context(), "tenant.trial_card_rejected", tenant_id=tid, actor_user_id=ctx.user_id,
                          target_type="subscription", target_id=subscription_id,
                          after={"payment_id": payment_id, "reason": "Checkout's signature did not match"})
+    if ok:
+        cancel_others(tid, subscription_id)
     if not ok:
         log.warning("Razorpay subscription signature did not match for %s", subscription_id)
         raise CardError("We couldn't confirm your card, so nothing was saved. Please try again.")
     with db.session(ctx) as s:
         return {"card": state(s, tid)}
+
+
+def cancel_others(tid: uuid.UUID, keep: str) -> None:
+    """Two card checks opened side by side and both finished: only the last one may ever charge.
+    Best effort (a failure is audited for a manual cancel in Razorpay)."""
+    with db.session(system_context()) as s:
+        others = s.scalars(text("""SELECT razorpay_subscription_id FROM subscriptions WHERE tenant_id = :t
+                                   AND razorpay_subscription_id <> :keep AND cancelled_at IS NULL
+                                   AND status IN ('authenticated', 'active', 'pending')"""), {"t": tid, "keep": keep}).all()
+    for sid in others:
+        ok = _cancel_at_razorpay(sid, at_cycle_end=False)
+        with db.session(system_context()) as s:
+            if ok:
+                s.execute(text("""UPDATE subscriptions SET status = 'cancelled', cancelled_at = now(), updated_at = now()
+                                  WHERE razorpay_subscription_id = :sid"""), {"sid": sid})
+            audit.record(s, system_context(), "tenant.subscription_cancel_asked", tenant_id=tid, target_type="subscription",
+                         target_id=sid, after={"why": "another card was saved", "cancelled": ok,
+                                               **({} if ok else {"action": "cancel it in Razorpay"})})
 
 
 # ------------------------------------------------------------------ 3. webhook events
@@ -250,11 +276,18 @@ def _count_charge(s, row, pay: dict[str, Any]) -> str:
                       ON CONFLICT (razorpay_order_id) DO NOTHING"""),
               {"t": row.tenant_id, "plan": row.plan, "a": row.amount_paise, "c": plan["credits"],
                "r": f"ppdf-sub-{pid[4:]}"[:40], "o": order_id, "sid": row.razorpay_subscription_id})
-    prow = s.execute(text(payments._ROW + " FOR UPDATE"), {"o": order_id}).first()
+    prow = payments.locked(s, payments._ROW, {"o": order_id})
     if prow is None or prow.tenant_id != row.tenant_id:
         return "payment belongs elsewhere; not counted"
     counted = payments._mark_paid(s, prow, pid, None, via="subscription", method=payments._method(pay.get("method")))
-    s.execute(text("""UPDATE subscriptions SET status = 'active', last_charged_at = now(), error_description = NULL,
+    # (the money was taken, so the month counts; but a subscription that was cancelled stays so)
+    closed = row.status in ("cancelled", "completed")
+    if closed and counted["counted"]:
+        log.warning("Razorpay charged subscription %s after it was closed", row.razorpay_subscription_id)
+        audit.record(s, system_context(), "tenant.subscription_charged_after_cancel", tenant_id=row.tenant_id,
+                     target_type="subscription", target_id=row.razorpay_subscription_id,
+                     after={"payment_id": pid, "amount_paise": row.amount_paise, "action": "check whether to refund it in Razorpay"})
+    s.execute(text("""UPDATE subscriptions SET status = CASE WHEN status IN ('cancelled', 'completed') THEN status ELSE 'active' END, last_charged_at = now(), error_description = NULL,
                                               authenticated_at = coalesce(authenticated_at, now()), updated_at = now()
                       WHERE id = :id"""), {"id": row.id})
     return "counted" if counted["counted"] else "already counted"
@@ -271,7 +304,7 @@ def handle_event(s, kind: str, payload: dict[str, Any]) -> tuple[str, Any] | Non
     sub = (payload.get("subscription") or {}).get("entity") or {}
     pay = (payload.get("payment") or {}).get("entity") or {}
     sid = str(sub.get("id") or "")
-    row = s.execute(text(_ROW + " FOR UPDATE"), {"sid": sid}).first() if sid else None
+    row = payments.locked(s, _ROW, {"sid": sid}) if sid else None
     if row is None:
         return None
     if kind == "subscription.authenticated":
